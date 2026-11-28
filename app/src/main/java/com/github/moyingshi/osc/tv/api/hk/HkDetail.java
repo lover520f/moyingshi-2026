@@ -14,7 +14,7 @@ import java.util.List;
  * 不做线路/选集分类。
  * <p>
  * yingshi 适配（与原文不同）：多一个 {@code vod} 字段——V4 路径不由
- * HkRouter 自己拼 rawItems，而是委托 {@link com.github.moyingshi.osc.tv.ui.hk.HkSiteAdapter#detail}
+ * HkRouter 自己拼 rawItems，而是委托 {@link com.github.moyingshi.osc.tv.api.hk.HkSiteAdapter#detail}
  * 一次装成标准 Vod（第 2 步已实现，含选集懒解析与回落），路由层只做
  * 预分流并把 Vod 挂在这里交给调用方；rawItems 只在 @rule=js: 这类
  * 路由层自己求值的分支里填。
