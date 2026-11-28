@@ -22,6 +22,7 @@ import com.github.moyingshi.osc.tv.api.hk.HkPlay;
 import com.github.moyingshi.osc.tv.api.hk.HkRule;
 import com.github.moyingshi.osc.tv.api.hk.HkSearchEngine;
 import com.github.moyingshi.osc.tv.api.hk.HkSession;
+import com.github.moyingshi.osc.tv.api.hk.HkSiteAdapter;
 import com.github.moyingshi.osc.tv.bean.Vod;
 import com.github.moyingshi.osc.tv.databinding.ActivityHkSearchBinding;
 import com.github.moyingshi.osc.tv.databinding.ItemHkCardBinding;
