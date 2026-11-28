@@ -272,6 +272,9 @@ public class HkListFragment extends BaseFragment {
 
     private void onResolvedOnUi(HkItem item, String url, String linesJson, int lineIndex, int position) {
         if (url == null) url = "";
+        // lambda 捕获要求 effectively final：第 274 行重赋值了参数 url，
+        // 这里取一份 final 副本，供下面 magnet 分支的 executor.submit lambda 用。
+        final String playUrl = url;
         // 第 6 件：“生成规则”卡的 lazyRule 返回 "海阔视界￥home_rule￥<规则 JSON>"，
         // 导入并弹“导入成功，是否打开？”（APK 的 q1 行为，与 HkListActivity 的导入成功弹窗一致）。
         if (url.startsWith("海阔视界￥home_rule￥") || url.startsWith("海阔视界￥home_rule_v2￥")) {
@@ -301,7 +304,7 @@ public class HkListFragment extends BaseFragment {
         if ("magnet".equals(resolvedKind)) {
             // 第 3 步第 2 件：点击下标预放（身份＝将要传给 play 的地址）。
             HkDetailBridge.setClickPosition(position, rule.title(), url);
-            executor.submit(() -> playRouted(item, url));
+            executor.submit(() -> playRouted(item, playUrl));
             return;
         }
         if ("pics".equals(resolvedKind)) {
