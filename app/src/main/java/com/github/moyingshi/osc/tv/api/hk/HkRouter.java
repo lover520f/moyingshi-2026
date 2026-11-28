@@ -4,8 +4,6 @@ import android.text.TextUtils;
 
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.moyingshi.osc.tv.bean.Vod;
-import com.github.moyingshi.osc.tv.ui.hk.HkSiteAdapter;
-import com.github.moyingshi.osc.tv.ui.hk.HkUrlDetector;
 
 import java.io.IOException;
 import java.util.ArrayList;
