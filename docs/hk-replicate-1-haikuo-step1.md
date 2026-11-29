@@ -829,3 +829,16 @@ Hikerurl.js（APK 原样复制的资产），没碰裸 require 的 doRequire 接
   - 无详情规则的无扩展名地址 → `isVideoFormat` false → 无详情规则 → `isPlayable` 兜底 → `HkPlay.play` 照旧直博 ✓。
   - 注意：`isVideoFormat` 会先查 `RuleConfig` 的 host 规则（与 #8 同款依赖）；默认配置下测试地址均按扩展名判定。
 - 未验：无本地 Android SDK，编译由后续 CI 判；真机未验（需新包：点详情测试卡应进两条线路×3 集的详情、可换线播；MP4 卡点卡即播；退出播放器不再冻住）。退出冻住的确切机制未定位（只定位到误判→转圈这一环；退出时的阻塞点需真机复现＋日志才能定性）。
+
+## 详情页求值 MY_URL 未定义：详情测试卡弹“小程序未解析出播放地址”（item 26）
+
+- 现象（2026-11-29 18:31，主人真机截图）：装上 #15 后点 v2 测试规则“详情测试（多集）”卡，列表页正常（4 张卡全在），点卡不进详情页，底部弹 toast“小程序未解析出播放地址”。
+- 根因：`HkJsRuntime` 里 `MY_URL` 只在 `evalLazy`（736 行）和 `evalLazyDry`（765 行）写进 Rhino 作用域；详情求值路 `HkSiteAdapter.evalDetail`（233 行 `fetchDocument(url)` → 241 行 `evalRuleJs(detailRule)`）走的是 `evalJs`（682 行），`evalJs`、`bootstrapListEval`（838 行）都不置 `MY_URL`，`fetchDocument`（785 行）只写 Java 字段 `currentUrl`/`currentDocUrl`。v2 测试规则的 `detail_find_rule` 开头就是 `if (MY_URL.indexOf('test-collection') >= 0) {...}`，求值即抛 `ReferenceError: MY_URL is not defined` → `evalJs` 记日志后重抛 → `evalDetail` 兜底 `catch (Throwable)` 记“detail eval failed”返回空列表 → `detail()` 返回 null → `HkListFragment.dispatchDetail` 376 行弹 toast。同缺口也影响列表／搜索求值：真规则的 `find_rule` 也用 `MY_URL`（如内置 AI 生成器的 `MY_URL.split("##")[1]`）。
+- 改动（`HkJsRuntime.java`，+4/−0，会话 `hk-fix-myurl-detail`，quick-fix）：`fetchDocument(String url)` 开头、已在 `synchronized (evalLock)` 内，先 `ensureScope()`，`scope` 非空时 `ScriptableObject.putProperty(scope, "MY_URL", currentUrl)`（`currentUrl` 即入参 url，null 时为 `""`）。`fetchDocument` 在三条求值路都紧挨着规则 JS 之前调用（列表 `HkListEvalTask:53` → `:63`、`HkSiteAdapter:233` → `:241`、搜索 `HkListEvalTask:126` → `:138`），一处改动三路全覆盖；Java API 置值，无转义问题。
+- 不动：`evalLazy`/`evalLazyDry` 不动（懒规则求值时它们在后置 `MY_URL`，以它们的为准，无冲突——值都是当次求值的页面地址）；测试规则 JSON 不动（写法与真规则一致，本身正确）；`HkListFragment`、`HkSiteAdapter`、MP4 直播路不动。
+- 静态核对（`git diff --check` 通过）：
+  - 详情测试地址：`evalDetail` → `fetchDocument("https://test-videos.co.uk/test-collection")` → `MY_URL` 即该地址 → `evalRuleJs` 跑详情规则，`indexOf('test-collection') >= 0` 为真 → info 卡＋线路一／二×3 集 ✓。
+  - 三张 MP4 卡：不走详情求值，直播路无任何改动 ✓。
+  - 列表／搜索：`fetchDocument(listUrl/searchUrl)` 同样先置 `MY_URL`，`find_rule`/`searchFind` 可正常读 `MY_URL` ✓。
+  - 全仓 grep：`MY_URL` 的置值点只有三处——本修复的 `fetchDocument`、`evalLazy`、`evalLazyDry`；无别处冲突写值。
+- 未验：无本地 Android SDK，编译由后续 CI 判；真机未验（需构建 #16 验收：点详情测试卡应进两条线路×3 集的详情页、可换线播；MP4 卡点卡即播）。
