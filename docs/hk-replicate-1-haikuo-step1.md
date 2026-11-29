@@ -813,3 +813,19 @@ Hikerurl.js（APK 原样复制的资产），没碰裸 require 的 doRequire 接
 - 错误 2（leanback 两个构建）：`HkRouter.java:7-8: error: package com.github.moyingshi.osc.tv.ui.hk does not exist`。根因：`HkRouter` 在 main 源码集（所有变体都编），却无条件 import 了只在 mobile 源码集的 `HkSiteAdapter`、`HkUrlDetector`；leanback 变体不编 mobile 源码集。真实调用点只有三处：`HkRouter.java:285 HkSiteAdapter.detail(rule, detailItem)`、`HkRouter.java:828 HkUrlDetector.clearTag(...)`、`HkRouter.java:1199 HkUrlDetector.isImage(u)`。
 - 修复方案选择：先查清再定——`HkRouter` 不能整体移到 mobile，因为 main 源码集的 `HkSession.java:192` 调 `new HkRouter(rule).play(...)`、`HkEpisodeDryClassifier.java:80` 调 `HkRouter.isActionUrl`、`HkDetailBridge.java:433` 调 `HkRouter.isP2pPlayLink`，它必须留在 main。`HkSiteAdapter.detail` 的 import 与方法体只用 main 源码集的类（`api.hk`／bean／`Sniffer`／`SpiderDebug`／`TextUtils`），没有任何 mobile 专属依赖；`HkUrlDetector` 只有纯逻辑（`TextUtils`＋`java.util`／正则）。所以不设接缝接口、不动调用链：把两个类原样搬到 main 的 `api.hk` 包（`git mv`，行为不变），`HkRouter` 删掉两行 ui.hk import（同包不再需要），`HkSearchActivity`（同包改跨包）的 import 改成 `api.hk.HkSiteAdapter`，`HkDetail.java:17` 的全限定 javadoc 链接同步改包名；两个搬家类的类注释各补一行搬家原因。`HkListFragment` 不直接调 `HkSiteAdapter`（只在注释里提到），不用改 import。
 - 核实：`git diff --check` 通过；6 个改动文件括号配平全为 0；main 源码集里已无 `ui.hk` import；全仓库无 `ui.hk.HkSiteAdapter`／`ui.hk.HkUrlDetector` 旧包名引用；leanback 源码集无任何 hk 引用；搬家后 `HkSiteAdapter` 的 import 全部是 main 可解的类。无本地 Android SDK，编译由后续 CI（#12）验证。
+
+## 列表点击误判：有详情规则的非视频地址被直推播放器（item 25）
+
+- 现象（2026-11-29 17:41，主人真机截图）：点 v2 测试规则“详情测试（多集）”卡（URL `https://test-videos.co.uk/test-collection`），本该进详情页（两条线路×3 集），结果播放器直接播这个地址，12 KB/s 一直转圈；从播放页退出后软件冻住。截图佐证走错了路：站源 推送、选集只有 `01`、线路行是直连／嗅探／解析（那是解析方式，不是 Flags）——进的是 `pushDetail` 单集 `01` 兜底，不是详情 Vod。
+- 根因：`HkListFragment.onResolvedOnUi` 先判 `HkSession.isPlayable(url)`；`isPlayable` 只看 scheme（`PLAYABLE_SCHEMES` 含 http/https 即判定可播，`HkSession.java:394-399`），302 行注释自己也承认“会把 http 图片误当视频推播放器”。有详情规则的非视频地址没走到 334 行的 `routeDetail`，直接进了 `HkPlay.play` → `startDirect` → `checkId()` → `getDetail()` → `pushDetail` 单集 `01`；播放器拿一个 404 页面当视频播（#8 的 `setPlayer` 强制直接播只对视频格式地址生效，该地址不是视频格式，于是走解析／嗅探路一直转圈）。
+- 改动（`HkListFragment.java`，+13/−1，会话 `hk-fix-isplayable-detail`，quick-fix）：
+  1. 第一道直播放行改成 `Sniffer.isVideoFormat(url)`——复用 #8 同款判断（`VideoActivity.setPlayer` 也用它认推送直链；`Sniffer` 在 main 源码集 `utils` 包，`public static`，mobile 可直接引；新增 import 一行）。
+  2. `findRule` 子页分支、第 4 路详情分支、末尾 toast **一字不动**；`findRule` 相对详情路的先后顺序也不变（仍是 `findRule` 在前——带 `findRule` 的分类卡不受影响，这类卡本来就不是叶子视频卡；任务原文的“详情规则在前”只针对无 `findRule` 的叶子卡，本修复即按此实现）。
+  3. 详情路之后补 `HkSession.isPlayable(url)` 兜底：无详情规则时老行为不变（无扩展名的视频直链仍直接播，不弹“未解析出播放地址”）。
+  4. `isPlayable` 本身不动（别处也在用）；播放器、详情桥、规则文件不动。
+- 静态核对（三条路通读，`git diff --check` 通过）：
+  - 详情测试地址（无视频后缀、有 `detail_find_rule`）→ `isVideoFormat` false → `findRule` 空 → 详情路 → `routeDetail` ✓。
+  - 三张 MP4 卡（`.mp4` 后缀）→ `isVideoFormat` true → `HkPlay.play` 照旧直博 ✓。
+  - 无详情规则的无扩展名地址 → `isVideoFormat` false → 无详情规则 → `isPlayable` 兜底 → `HkPlay.play` 照旧直博 ✓。
+  - 注意：`isVideoFormat` 会先查 `RuleConfig` 的 host 规则（与 #8 同款依赖）；默认配置下测试地址均按扩展名判定。
+- 未验：无本地 Android SDK，编译由后续 CI 判；真机未验（需新包：点详情测试卡应进两条线路×3 集的详情、可换线播；MP4 卡点卡即播；退出播放器不再冻住）。退出冻住的确切机制未定位（只定位到误判→转圈这一环；退出时的阻塞点需真机复现＋日志才能定性）。
