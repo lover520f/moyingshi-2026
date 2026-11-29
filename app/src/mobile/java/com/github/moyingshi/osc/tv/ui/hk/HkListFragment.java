@@ -23,8 +23,10 @@ import androidx.viewbinding.ViewBinding;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.moyingshi.osc.tv.api.hk.HkDetail;
 import com.github.moyingshi.osc.tv.api.hk.HkDetailBridge;
+import com.github.moyingshi.osc.tv.api.hk.HkEngine;
 import com.github.moyingshi.osc.tv.api.hk.HkItem;
 import com.github.moyingshi.osc.tv.api.hk.HkJsRuntime;
+import com.github.moyingshi.osc.tv.api.hk.HkLastError;
 import com.github.moyingshi.osc.tv.api.hk.HkPlay;
 import com.github.moyingshi.osc.tv.api.hk.HkPlayData;
 import com.github.moyingshi.osc.tv.api.hk.HkRouter;
@@ -203,9 +205,25 @@ public class HkListFragment extends BaseFragment {
         return title.replaceAll("<[^>]*>", "");
     }
 
+    /** 空页原因截断：最多两行，每行最多 60 字，超长加“…”（布局不动，复用现有 empty TextView）。 */
+    private static String clipReason(String reason) {
+        if (reason == null) return "";
+        String[] lines = reason.split("\n");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < Math.min(2, lines.length); i++) {
+            String line = lines[i].trim();
+            if (line.length() > 60) line = line.substring(0, 60) + "…";
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(line);
+        }
+        return sb.toString();
+    }
+
     private void loadPage(int targetPage) {
         if (loading || rule == null) return;
         loading = true;
+        // 新一轮第 1 页开始：清掉上一轮的旧备注，避免过期原因留在空页上。
+        if (targetPage == 1) HkLastError.clear(HkEngine.ruleKey(rule));
         if (targetPage == 1 && mBinding != null) mBinding.loading.setVisibility(View.VISIBLE);
         executor.submit(() -> {
             List<HkItem> batch;
@@ -214,6 +232,7 @@ public class HkListFragment extends BaseFragment {
                 batch = session == null ? new ArrayList<>() : session.list(rule.url(), String.valueOf(targetPage));
             } catch (Throwable e) {
                 SpiderDebug.log("hk", "loadPage %d failed: %s", targetPage, e.toString());
+                HkLastError.record(HkEngine.ruleKey(rule), e.toString());
                 batch = new ArrayList<>();
             }
             List<HkItem> result = batch;
@@ -229,7 +248,14 @@ public class HkListFragment extends BaseFragment {
                 }
                 hasMore = !result.isEmpty();
                 adapter.notifyDataSetChanged();
-                mBinding.empty.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
+                if (items.isEmpty()) {
+                    // 空页可见报错：有失败/完成无结果备注时显示原因，否则保持原来的“暂无内容”。
+                    String note = HkLastError.note(HkEngine.ruleKey(rule));
+                    mBinding.empty.setText(note == null ? "暂无内容" : "暂无内容\n" + clipReason(note));
+                    mBinding.empty.setVisibility(View.VISIBLE);
+                } else {
+                    mBinding.empty.setVisibility(View.GONE);
+                }
             });
         });
     }
