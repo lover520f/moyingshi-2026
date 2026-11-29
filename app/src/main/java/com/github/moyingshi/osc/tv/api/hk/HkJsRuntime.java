@@ -11,6 +11,8 @@ import com.github.moyingshi.osc.tv.theme.WebHtvAlertDialogBuilder;
 import com.github.moyingshi.osc.tv.utils.Notify;
 import com.github.moyingshi.osc.tv.utils.Task;
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
@@ -45,6 +47,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -102,6 +105,7 @@ public class HkJsRuntime {
             "request", "fetch", "fetchCache",
             "parseDom", "parseDomForArray", "parseDomForHtml",
             "pdfh", "pd", "_pdfh", "_pd",
+            "pdfa", "_pdfa",
             "setResult", "getJsPlugin", "getJsLazyPlugin", "getCryptoJS",
             "log", "xlog", "toast", "require", "getRule",
             "getVar", "putVar", "getItem", "setItem", "getMyVar", "putMyVar",
@@ -410,6 +414,9 @@ public class HkJsRuntime {
                 case "_pdfh":
                 case "_pd":
                     return doPdfh(args);
+                case "pdfa":
+                case "_pdfa":
+                    return doPdfa(cx, scope, args);
                 case "setResult":
                     setResultFromJs(args.length > 0 ? args[0] : null);
                     return null;
@@ -782,14 +789,16 @@ public class HkJsRuntime {
     }
 
     /** l2(url)：取数并准备文档（x12 列表求值前调）。hiker://empty 不取数，给空文档。
-     * 同时把 MY_URL 置进 Rhino 作用域：列表/搜索/详情求值都在本方法之后立即 eval 规则 JS，
-     * 规则常拿 MY_URL 分支（如详情规则按页面地址选集）；evalLazy/evalLazyDry 之后如需
-     * 改写仍以它们的 putProperty 为准。 */
+     * 同时把 MY_URL 与 MY_PAGE 置进 Rhino 作用域：列表/搜索/详情求值都在本方法之后立即 eval 规则 JS，
+     * 规则常拿 MY_URL 分支（如详情规则按页面地址选集），拿 MY_PAGE 算页码；setPage 已在取数前调过，
+     * 这里读 this.page（详情求值时沿用上次列表页码，无害，详情本身不用 MY_PAGE）；
+     * evalLazy/evalLazyDry 之后如需改写仍以它们的 putProperty 为准。 */
     public String fetchDocument(String url) {
         synchronized (evalLock) {
             currentUrl = url == null ? "" : url;
             ensureScope();
             if (scope != null) ScriptableObject.putProperty(scope, "MY_URL", currentUrl);
+            if (scope != null) ScriptableObject.putProperty(scope, "MY_PAGE", String.valueOf(Math.max(1, this.page)));
             if (TextUtils.isEmpty(url) || url.startsWith("hiker://empty")) {
                 currentDoc = Jsoup.parse("", url == null ? "" : url);
                 currentDocUrl = currentUrl;
@@ -949,7 +958,8 @@ public class HkJsRuntime {
 
     /**
      * T()：hiker:// / file:// 内置协议取数。不能处理的内置协议返回 null（走 HTTP），
-     * 明确不支持的（hiker://page/、hiker://home@）返回 "" 并记日志（第 2/3 步再接）。
+     * 明确不支持的（hiker://home@、hiker://search）返回 "" 并记日志（第 2/3 步再接）；
+     * hiker://page/ 按 rule.pages() 取子页面条目 JSON。
      */
     private String readInternalUrl(String url) {
         if (url.startsWith("hiker://empty")) return "";
@@ -960,7 +970,14 @@ public class HkJsRuntime {
         if (url.startsWith("hiker://assets/")) {
             return readAssetText(url.substring("hiker://assets/".length()));
         }
-        if (url.startsWith("hiker://page/") || url.startsWith("hiker://home@") || url.startsWith("hiker://search")) {
+        if (url.startsWith("hiker://page/")) {
+            String json = pageRuleJson(url.substring("hiker://page/".length()));
+            if (TextUtils.isEmpty(json)) {
+                SpiderDebug.log("HkJsRuntime", "hiker://page 无此子页面：%s", url);
+            }
+            return json;
+        }
+        if (url.startsWith("hiker://home@") || url.startsWith("hiker://search")) {
             SpiderDebug.log("HkJsRuntime", "内置协议未接（第 2/3 步）：%s", url);
             return "";
         }
@@ -968,6 +985,53 @@ public class HkJsRuntime {
             return readFileText(new File(url.substring("file://".length())));
         }
         return null;
+    }
+
+    /**
+     * 子页面规则取数：按 path 在 rule.pages()（JSON 数组字符串）里找条目。
+     * 找不到返回 null（调用方保持现行空串行为，只记日志）。path 里的 ?/# 后缀先去掉。
+     */
+    private JsonObject findPageEntry(String path) {
+        if (rule == null || TextUtils.isEmpty(path)) return null;
+        String clean = path.trim();
+        int q = clean.indexOf('?');
+        if (q >= 0) clean = clean.substring(0, q);
+        int h = clean.indexOf('#');
+        if (h >= 0) clean = clean.substring(0, h);
+        clean = clean.trim();
+        if (clean.isEmpty()) return null;
+        try {
+            JsonElement parsed = new Gson().fromJson(rule.pages(), JsonElement.class);
+            if (parsed == null || !parsed.isJsonArray()) return null;
+            for (JsonElement el : parsed.getAsJsonArray()) {
+                if (el == null || !el.isJsonObject()) continue;
+                JsonObject obj = el.getAsJsonObject();
+                JsonElement p = obj.get("path");
+                if (p != null && p.isJsonPrimitive() && clean.equals(p.getAsString())) return obj;
+            }
+        } catch (Throwable e) {
+            SpiderDebug.log("HkJsRuntime", "findPageEntry %s failed: %s", path, e.toString());
+        }
+        return null;
+    }
+
+    /** request/fetch('hiker://page/<path>') 取条目 JSON；找不到返回 ""。 */
+    private String pageRuleJson(String path) {
+        JsonObject entry = findPageEntry(path);
+        if (entry == null) return "";
+        try {
+            return new Gson().toJson(entry);
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    /** require('hiker://page/<path>') 取条目的 rule 字段（JS 源码）；找不到返回 ""。 */
+    private String pageRuleCode(String path) {
+        JsonObject entry = findPageEntry(path);
+        if (entry == null) return "";
+        JsonElement r = entry.get("rule");
+        return (r == null || !r.isJsonPrimitive()) ? "" : r.getAsString();
     }
 
     private String readFileText(File f) {
@@ -1010,8 +1074,11 @@ public class HkJsRuntime {
             return text == null ? "" : text;
         }
         if (url.startsWith("hiker://page/")) {
-            SpiderDebug.log("HkJsRuntime", "require hiker://page 未接（第 2/3 步）：%s", url);
-            return "";
+            String code = pageRuleCode(url.substring("hiker://page/".length()));
+            if (TextUtils.isEmpty(code)) {
+                SpiderDebug.log("HkJsRuntime", "require hiker://page 无此子页面：%s", url);
+            }
+            return code;
         }
         if (url.startsWith("hiker://") || url.startsWith("file://")) {
             String text = readInternalUrl(url);
@@ -1040,9 +1107,86 @@ public class HkJsRuntime {
         String extraction;
     }
 
+    /** selectChain：base,N 序号（逗号后全数字，base 非空）。 */
+    private static final Pattern INDEXED_SELECTOR = Pattern.compile("^(.+),(\\d+)$");
+    /** selectChain：末段裸词（只含字母数字 _ -）。 */
+    private static final Pattern BARE_WORD = Pattern.compile("[A-Za-z0-9_-]+");
+
+    /** :matches() 预处理结果：去掉伪选择器后的段 + 按元素文本过滤（保留/排除）。 */
+    private static final class MatchesFilter {
+        String cleaned;
+        final List<Pattern> includes = new ArrayList<>();
+        final List<Pattern> excludes = new ArrayList<>();
+
+        Elements apply(Elements in) {
+            if (in == null) return new Elements();
+            if (includes.isEmpty() && excludes.isEmpty()) return in;
+            Elements kept = new Elements();
+            for (Element el : in) {
+                String t = el.text();
+                boolean ok = true;
+                for (Pattern p : includes) {
+                    if (!p.matcher(t).find()) { ok = false; break; }
+                }
+                if (!ok) continue;
+                for (Pattern p : excludes) {
+                    if (p.matcher(t).find()) { ok = false; break; }
+                }
+                if (ok) kept.add(el);
+            }
+            return kept;
+        }
+    }
+
+    /**
+     * 去掉段里的 :matches(...)（jsoup 不认识）：包在 :not(...) 里的记排除过滤，
+     * 独立的记保留过滤；R 原样当正则（可含 |）。不成对的留给 jsoup 报错兜底。
+     */
+    private static MatchesFilter stripMatches(String part) {
+        MatchesFilter f = new MatchesFilter();
+        StringBuilder sb = new StringBuilder(part);
+        while (true) {
+            int at = sb.indexOf(":matches(");
+            if (at < 0) break;
+            int close = matchParen(sb, at + ":matches(".length() - 1);
+            if (close < 0) break;
+            String regex = sb.substring(at + ":matches(".length(), close);
+            boolean negated = at >= 5 && sb.substring(at - 5, at).equals(":not(")
+                    && close + 1 < sb.length() && sb.charAt(close + 1) == ')';
+            try {
+                Pattern p = Pattern.compile(regex);
+                if (negated) f.excludes.add(p);
+                else f.includes.add(p);
+            } catch (Throwable e) {
+                SpiderDebug.log("HkJsRuntime", ":matches 正则无效 [%s]: %s", regex, e.toString());
+            }
+            if (negated) sb.delete(at - 5, close + 2);
+            else sb.delete(at, close + 1);
+        }
+        f.cleaned = sb.toString().trim();
+        return f;
+    }
+
+    /** 返回 s 里下标 open 处 '(' 对应的 ')' 下标；不成对返回 -1。 */
+    private static int matchParen(CharSequence s, int open) {
+        int depth = 0;
+        for (int i = open; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '(') depth++;
+            else if (c == ')') {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return -1;
+    }
+
     /**
      * 按 "&&" 拆选择器链：前面的段是 CSS 选择器（支持 jsoup 的 :eq()），
      * 末段是提取后缀时停下。完整 Hiker 选择器语法（§11）是第 2/3 步工作。
+     * <p>
+     * 本次补齐（hk-list-gaps-fix）：:matches() 预处理（去掉并按元素文本过滤）、
+     * base,N 序号、末段裸词按属性取。
      */
     private ChainResult selectChain(Document doc, String rule) {
         ChainResult result = new ChainResult();
@@ -1050,14 +1194,65 @@ public class HkJsRuntime {
             result.elements = new Elements();
             return result;
         }
-        Elements current = null;
-        String extraction = null;
+        List<String> segments = new ArrayList<>();
         for (String raw : rule.split("&&")) {
             String part = raw.trim();
-            if (part.isEmpty()) continue;
-            if ("text".equals(part) || "html".equals(part) || "outerHtml".equals(part) || part.startsWith("@")) {
+            if (!part.isEmpty()) segments.add(part);
+        }
+        Elements current = null;
+        String extraction = null;
+        for (int i = 0; i < segments.size(); i++) {
+            String part = segments.get(i);
+            boolean last = (i == segments.size() - 1);
+            // 提取后缀（Hiker 关键字 Text/Html/OuterHtml 不分大小写，归一化存小写；
+            // @xxx 原样）。优先级高于末段裸词按属性取。
+            if (part.startsWith("@")) {
                 extraction = part;
                 break;
+            }
+            if ("text".equalsIgnoreCase(part)) {
+                extraction = "text";
+                break;
+            }
+            if ("html".equalsIgnoreCase(part)) {
+                extraction = "html";
+                break;
+            }
+            if ("outerHtml".equalsIgnoreCase(part)) {
+                extraction = "outerHtml";
+                break;
+            }
+            // :matches() 预处理：去掉伪选择器，记下文本过滤（保留/排除）。
+            MatchesFilter filter = stripMatches(part);
+            part = filter.cleaned;
+            if (part.isEmpty()) {
+                // 整段只剩 :matches()：对当前集直接过滤（首段则对全文）。
+                current = filter.apply(current == null ? doc.select("*") : current);
+                continue;
+            }
+            // base,N 序号：先按 base 选再取下标 N（0-based，与 Hiker 约定一致）。
+            int nth = -1;
+            java.util.regex.Matcher indexed = INDEXED_SELECTOR.matcher(part);
+            if (indexed.matches()) {
+                part = indexed.group(1);
+                try {
+                    nth = Integer.parseInt(indexed.group(2));
+                } catch (NumberFormatException ignored) {
+                    nth = -1;
+                }
+            }
+            // 末段裸词按属性取：当前集（前段已选出）里有人拥有该属性时当提取，不再往下选；
+            // 否则仍按选择器处理（如 body&&div：body 没有 div 属性）。首段无当前集时不触发，
+            // 保持原有标签选择器行为。
+            if (last && nth < 0 && current != null && BARE_WORD.matcher(part).matches()) {
+                boolean hasAttr = false;
+                for (Element el : current) {
+                    if (el.hasAttr(part)) { hasAttr = true; break; }
+                }
+                if (hasAttr) {
+                    extraction = "@" + part;
+                    break;
+                }
             }
             try {
                 current = current == null ? doc.select(part) : current.select(part);
@@ -1065,6 +1260,12 @@ public class HkJsRuntime {
                 SpiderDebug.log("HkJsRuntime", "selector failed [%s]: %s", part, e.toString());
                 current = new Elements();
                 break;
+            }
+            current = filter.apply(current);
+            if (nth >= 0) {
+                Elements one = new Elements();
+                if (nth < current.size()) one.add(current.get(nth));
+                current = one;
             }
         }
         result.elements = current == null ? new Elements() : current;
@@ -1083,6 +1284,52 @@ public class HkJsRuntime {
         if ("outerHtml".equals(extraction)) return first.outerHtml();
         if (extraction.startsWith("@")) return first.attr(extraction.substring(1));
         return first.text();
+    }
+
+    /** 按顶层 || 切分规则串（圆括号内的 || 不切；单 | 不动）。 */
+    private static List<String> splitAlternatives(String rule) {
+        List<String> out = new ArrayList<>();
+        if (rule == null) {
+            out.add("");
+            return out;
+        }
+        int depth = 0;
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < rule.length(); i++) {
+            char c = rule.charAt(i);
+            if (c == '(') depth++;
+            else if (c == ')') depth = Math.max(0, depth - 1);
+            if (c == '|' && i + 1 < rule.length() && rule.charAt(i + 1) == '|' && depth == 0) {
+                out.add(cur.toString());
+                cur.setLength(0);
+                i++;
+                continue;
+            }
+            cur.append(c);
+        }
+        out.add(cur.toString());
+        return out;
+    }
+
+    /** || 备选：逐个求值取第一个提取结果非空的（pd/pdfh/parseDom 用）。
+     * 注意按最终字符串结果判空：有的备选能选出元素但取文本是 ""。 */
+    private String evalFirstNonEmptyString(Document doc, String rule) {
+        for (String alt : splitAlternatives(rule)) {
+            String v = extractFirst(selectChain(doc, alt));
+            if (!TextUtils.isEmpty(v)) return v;
+        }
+        return "";
+    }
+
+    /** || 备选：逐个求值取第一个元素集非空的（pdfa/parseDomForArray 用）。 */
+    private ChainResult evalFirstNonEmptyElements(Document doc, String rule) {
+        ChainResult empty = new ChainResult();
+        empty.elements = new Elements();
+        for (String alt : splitAlternatives(rule)) {
+            ChainResult chain = selectChain(doc, alt);
+            if (chain.elements != null && !chain.elements.isEmpty()) return chain;
+        }
+        return empty;
     }
 
     /** 取文档：http(s) 取数后解析；空或 hiker://empty 用当前文档（l2 已准备）。 */
@@ -1105,7 +1352,7 @@ public class HkJsRuntime {
             SpiderDebug.log("HkJsRuntime", "parseDom 收到 js: 规则，本步不支持：%s", rule);
             return "";
         }
-        return extractFirst(selectChain(docFor(url), rule));
+        return evalFirstNonEmptyString(docFor(url), rule);
     }
 
     /**
@@ -1124,7 +1371,7 @@ public class HkJsRuntime {
 
     /** 选择器链取卡片列表（parseDomForArray 的共享实现；第 1 步启发式拼卡片）。 */
     private List<HkItem> selectItems(String url, String rule) {
-        ChainResult chain = selectChain(docFor(url), rule);
+        ChainResult chain = evalFirstNonEmptyElements(docFor(url), rule);
         List<HkItem> items = new ArrayList<>();
         if (chain.elements != null) {
             for (Element el : chain.elements) {
@@ -1154,7 +1401,21 @@ public class HkJsRuntime {
         String html = argString(args, 0, "");
         String rule = argString(args, 1, "");
         Document doc = Jsoup.parse(html == null ? "" : html);
-        return extractFirst(selectChain(doc, rule));
+        return evalFirstNonEmptyString(doc, rule);
+    }
+
+    /** pdfa/_pdfa(html, rule)：在给定 HTML 上做选择器提取，返回元素 outerHtml 数组。
+     * 注意第一个参数是 HTML 文本（不是 URL），不要走 docFor(url)。 */
+    private Object doPdfa(Context cx, Scriptable scope, Object[] args) {
+        String html = argString(args, 0, "");
+        String rule = argString(args, 1, "");
+        Document doc = Jsoup.parse(html == null ? "" : html);
+        ChainResult chain = evalFirstNonEmptyElements(doc, rule);
+        List<String> outs = new ArrayList<>();
+        if (chain.elements != null) {
+            for (Element el : chain.elements) outs.add(el.outerHtml());
+        }
+        return cx.newArray(scope, outs.toArray());
     }
 
     // ------------------------------------------------------------------
