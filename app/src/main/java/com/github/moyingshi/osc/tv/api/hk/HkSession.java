@@ -87,8 +87,13 @@ public final class HkSession {
     }
 
     /**
-     * n52.a()：相对地址补齐。绝对 http(s) 原样返回；其余按规则首页 URL（去 ## 后）
-     * 做相对解析；解析失败返回原串。
+     * n52.a()：相对地址补齐。绝对 http(s) 原样返回；其余按规则首页 URL 做相对解析；
+     * 解析失败返回原串。
+     * <p>
+     * base 取法：规则 url 里 {@code ##} 之后的部分若以 http(s) 开头就用它当 base
+     *（如 {@code hiker://empty##https://www.stcyf.com/class/12/page/fypage.html}，
+     * 之前取 {@code ##} 之前得 {@code hiker://empty}，相对地址永远拼不出来）；
+     * 否则仍用 {@code ##} 之前的部分（{@code https://...##fypage} 这类规则行为不变）。
      */
     public String parse(String input) {
         String trimmed = input == null ? "" : input.trim();
@@ -98,7 +103,14 @@ public final class HkSession {
         }
         String base = rule == null ? "" : rule.url();
         int hash = base.indexOf("##");
-        if (hash >= 0) base = base.substring(0, hash);
+        if (hash >= 0) {
+            String after = base.substring(hash + 2);
+            if (after.startsWith("http://") || after.startsWith("https://")) {
+                base = after;
+            } else {
+                base = base.substring(0, hash);
+            }
+        }
         if (base.startsWith("http://") || base.startsWith("https://")) {
             try {
                 return new URL(new URL(base), trimmed).toExternalForm();
@@ -232,9 +244,13 @@ public final class HkSession {
         String head = trimmed.substring(0, lazyIndex).trim();
         String lazyJs = unescape(trimmed.substring(lazyIndex + 10).trim());
         String headResolved = parse(stripLazyMarkers(head));
-        // 第 1 步近似：把 lazyRule 部分当 JS 求值（js:/.js: 前缀），结果即播放地址；
-        // 原文 x() 的完整链式语义（含二次取数）是第 2/3 步。
-        String evaluated = evalLazyJs(lazyJs);
+        // lazyRule 回调的 input 即 head（官方 LazyRuleParser.parseByJs：input =
+        // @lazyRule= 前的 URL 部分）；这里传已解析的绝对地址：doRequest/HkHttp.fetch
+        // 既不拼相对地址也不剥 #...# 标记，详情 lazy 的 request(input) 拿相对地址
+        // 会直接失败；分类回调把 input 存进 MY_RULE.url，find_rule 随后拿它 request，
+        // 相对地址同样取不到数。headResolved = parse(stripLazyMarkers(head))，
+        // 既是标记清理后的干净地址，又是绝对地址。
+        String evaluated = evalLazyJs(lazyJs, headResolved);
         String target = TextUtils.isEmpty(evaluated) ? headResolved : parse(stripLazyMarkers(evaluated));
         if (TextUtils.isEmpty(target)) {
             cb.onEmpty();
@@ -302,14 +318,15 @@ public final class HkSession {
         return new Resolved(box[0], box[1], idx);
     }
 
-    private String evalLazyJs(String js) {
+    /**
+     * lazyRule IIFE 求值：先把 input（@lazyRule= 之前的 head，已解析为绝对地址，
+     * 见 lazyParse 调用处）置进作用域再求值。失败返回 ""，调用方走 head 回退。
+     */
+    private String evalLazyJs(String js, String input) {
         if (TextUtils.isEmpty(js)) return "";
-        String code = js.trim();
         try {
             HkEngine.ensureInit(runtime);
-            if (code.startsWith(".js:")) code = code.substring(1);
-            if (code.startsWith("js:")) return runtime.evalRule(code);
-            return runtime.evalJs(code, "lazyRule");
+            return runtime.evalLazyRuleJs(js, input);
         } catch (Throwable e) {
             SpiderDebug.log("hk", "lazyRule eval failed: %s", e.toString());
             return "";

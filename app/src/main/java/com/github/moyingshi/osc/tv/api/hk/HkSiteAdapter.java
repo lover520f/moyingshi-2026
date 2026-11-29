@@ -230,6 +230,15 @@ public final class HkSiteAdapter {
             HkEvalGuard.check(key, token);
             String url = HkEngine.evalLazyUrl(rule, detailUrl, 1);
             url = HkHttp.resolveUrl(1, url, "", false);
+            // 保险：详情地址仍是相对地址时按规则站源拼成绝对地址再取数。
+            // resolveUrl 只处理 fypage 模板，不拼相对地址；卡片地址常是相对地址
+            //（如 /video/250634.html#immersiveTheme#），不拼则 fetchDocument 取数
+            // 失败返回 ""，详情规则 getResCode() 为空，整条详情路走空。
+            // 不改 resolveUrl 的模板语义；拼不出绝对地址时保持原样走既有失败路。
+            if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                String abs = session.parse(HkSession.stripLazyMarkers(url));
+                if (abs.startsWith("http://") || abs.startsWith("https://")) url = abs;
+            }
             runtime.fetchDocument(url);
             HkEvalGuard.check(key, token);
             String jsToken = runtime.nextToken();

@@ -741,6 +741,12 @@ public class HkJsRuntime {
             Context cx = enterContext();
             try {
                 ScriptableObject.putProperty(scope, "MY_URL", pageUrl == null ? "" : pageUrl);
+                // 懒规则回调里的自由变量 input：官方 LazyRuleParser.parseByJs 的语义是
+                // input = @lazyRule= 前的 URL 部分（lazyRule[0]）；evalLazy 的调用方
+                // 传进来的 pageUrl 正是该 head（如 HkRouter.evalTab 的 prefix），
+                // 与 MY_URL 同值。不置它，回调里 request(input)/putVar(..., input)
+                // 会抛 ReferenceError。
+                ScriptableObject.putProperty(scope, "input", pageUrl == null ? "" : pageUrl);
                 ScriptableObject.putProperty(scope, "MY_POSITION", position);
                 if (!myParams.isEmpty()) ScriptableObject.putProperty(scope, "MY_PARAMS", myParams);
                 Object result = cx.evaluateString(scope, code, "lazy", 1, null);
@@ -770,6 +776,8 @@ public class HkJsRuntime {
             Context cx = enterContext();
             try {
                 ScriptableObject.putProperty(scope, "MY_URL", pageUrl == null ? "" : pageUrl);
+                // 与 evalLazy 同理：干跑的懒代码也可能引用 input，置 pageUrl。
+                ScriptableObject.putProperty(scope, "input", pageUrl == null ? "" : pageUrl);
                 ScriptableObject.putProperty(scope, "MY_POSITION", position);
                 ScriptableObject.putProperty(scope, "dryRun", true);
                 if (!myParams.isEmpty()) ScriptableObject.putProperty(scope, "MY_PARAMS", myParams);
@@ -783,6 +791,38 @@ public class HkJsRuntime {
                     ScriptableObject.putProperty(scope, "dryRun", false);
                 } catch (Throwable ignored) {
                 }
+                Context.exit();
+            }
+        }
+    }
+
+    /**
+     * lazyRule IIFE 求值（HkSession.lazyParse 的 @lazyRule= 分支用）：
+     * 先把 {@code input}（@lazyRule= 之前的 head，即 $() 的 param1，如分类地址
+     * {@code <分类地址>#noLoading#}）置进作用域再求值。规则回调常拿 input 当输入
+     * 地址（如详情 lazy 的 {@code request(input)}、分类回调的
+     * {@code putVar(MY_RULE.url, input)}）；不置它求值抛 ReferenceError，
+     * 调用方只能走 head 回退。失败返回 ""（调用方走 head 回退）。
+     */
+    public String evalLazyRuleJs(String js, String input) {
+        if (TextUtils.isEmpty(js)) return "";
+        String code = js.trim();
+        if (code.startsWith(".js:")) code = code.substring(1);
+        if (code.startsWith("js:")) code = code.substring(3);
+        synchronized (evalLock) {
+            ensureScope();
+            if (scope == null) return "";
+            Context cx = enterContext();
+            try {
+                ScriptableObject.putProperty(scope, "input", input == null ? "" : input);
+                if (!myParams.isEmpty()) ScriptableObject.putProperty(scope, "MY_PARAMS", myParams);
+                Object result = cx.evaluateString(scope, code, "lazyRule", 1, null);
+                if (result == null || result instanceof Undefined) return "";
+                return Context.toString(result);
+            } catch (Throwable e) {
+                SpiderDebug.log("HkJsRuntime", "lazyRule eval failed: %s", e.toString());
+                return "";
+            } finally {
                 Context.exit();
             }
         }
@@ -1278,7 +1318,17 @@ public class HkJsRuntime {
         Element first = chain.elements.first();
         if (first == null) return "";
         String extraction = chain.extraction;
-        if (extraction == null) return first.text();
+        if (extraction == null) {
+            // 无提取的单段选择器：元素自带图地址时取图（规则常以此取海报，如
+            // '.lazyload' 命中 <a data-original=...> 时文本是 "全17集8.0"，
+            // 取文本会拼出 "全17集8.0@Referer=" 导致图片加载失败）；否则仍取文本。
+            // @attr/text/html/outerHtml 等显式提取不受影响。
+            String img = first.attr("data-original");
+            if (!TextUtils.isEmpty(img)) return img;
+            img = first.attr("src");
+            if (!TextUtils.isEmpty(img)) return img;
+            return first.text();
+        }
         if ("text".equals(extraction)) return first.text();
         if ("html".equals(extraction)) return first.html();
         if ("outerHtml".equals(extraction)) return first.outerHtml();
