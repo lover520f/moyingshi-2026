@@ -3,26 +3,14 @@ package com.github.moyingshi.osc.tv.ui.hk;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
-import android.database.Cursor;
-import android.net.Uri;
 import android.os.Bundle;
-import android.provider.OpenableColumns;
-import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Menu;
 import android.view.MenuItem;
-import android.view.ViewGroup;
-import android.widget.Button;
-import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.Switch;
-import android.widget.TextView;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
-import androidx.appcompat.app.AlertDialog;
 import androidx.viewbinding.ViewBinding;
 
 import com.github.catvod.crawler.SpiderDebug;
@@ -30,22 +18,14 @@ import com.github.moyingshi.osc.tv.App;
 import com.github.moyingshi.osc.tv.R;
 import com.github.moyingshi.osc.tv.api.hk.HkJsRuntime;
 import com.github.moyingshi.osc.tv.api.hk.HkRule;
-import com.github.moyingshi.osc.tv.api.hk.HkRuleManager;
-import com.github.moyingshi.osc.tv.api.hk.HkRuleStore;
+import com.github.moyingshi.osc.tv.api.hk.HkRuleDialogs;
 import com.github.moyingshi.osc.tv.databinding.ActivityHkListBinding;
-import com.github.moyingshi.osc.tv.theme.WebHtvAlertDialogBuilder;
 import com.github.moyingshi.osc.tv.ui.base.BaseActivity;
-import com.github.moyingshi.osc.tv.utils.Notify;
-import com.github.moyingshi.osc.tv.utils.Task;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.util.List;
 
 /**
  * 海阔小程序列表宿主，第 1 步。
@@ -83,11 +63,14 @@ public class HkListActivity extends BaseActivity {
     /** 待导出的规则（导出文件选择器回调用）。 */
     private HkRule pendingExportRule;
 
+    /** 打开一条规则进卡片页（对话框的 opener，复用本类 start）。 */
+    private final HkRuleDialogs.Opener hkOpener = rule -> start(this, rule, rule.title());
+
     /** 导入文件选择器（ModuleActivity 的 launcher 写法）：.json/.hk 当文本，.hkzip 当压缩包。 */
     private final ActivityResultLauncher<Intent> importFileLauncher = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> {
                 if (result.getData() == null || result.getData().getData() == null) return;
-                importPickedFile(result.getData().getData());
+                HkRuleDialogs.importPickedFile(this, result.getData().getData(), hkOpener, null);
             });
 
     /** 导出文件选择器：ACTION_CREATE_DOCUMENT，写 .hkzip。 */
@@ -95,7 +78,7 @@ public class HkListActivity extends BaseActivity {
             new ActivityResultContracts.StartActivityForResult(), result -> {
                 if (result.getData() == null || result.getData().getData() == null) return;
                 if (pendingExportRule == null) return;
-                exportPickedFile(pendingExportRule, result.getData().getData());
+                HkRuleDialogs.exportPickedFile(this, pendingExportRule, result.getData().getData());
                 pendingExportRule = null;
             });
 
@@ -186,278 +169,13 @@ public class HkListActivity extends BaseActivity {
     @Override
     public boolean onOptionsItemSelected(@NonNull MenuItem item) {
         if (item.getItemId() == android.R.id.home) onBackInvoked();
-        else if (item.getItemId() == MENU_IMPORT_RULE) showImportDialog();
-        else if (item.getItemId() == MENU_MANAGE_RULES) showManageDialog();
+        else if (item.getItemId() == MENU_IMPORT_RULE) HkRuleDialogs.showImportDialog(this, intent -> importFileLauncher.launch(intent), hkOpener, null);
+        else if (item.getItemId() == MENU_MANAGE_RULES) HkRuleDialogs.showManageDialog(this, (rule, intent) -> {
+            pendingExportRule = rule;
+            exportFileLauncher.launch(intent);
+        }, hkOpener, null);
         else if (item.getItemId() == MENU_SEARCH) HkSearchActivity.start(this, rule);
         return super.onOptionsItemSelected(item);
-    }
-
-    // ---------- 第 2 步：导入规则（粘贴 / 选文件 / 云口令，三路并列） ----------
-
-    /** 导入对话框：三路并列，不新增 Activity。耗时操作一律走后台线程，UI 只做弹窗与 Toast。 */
-    private void showImportDialog() {
-        int pad = dp(16);
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(pad, pad, pad, pad);
-
-        TextView pasteLabel = new TextView(this);
-        pasteLabel.setText("粘贴规则文本（规则 JSON / rule:// 口令 / 云口令）");
-        container.addView(pasteLabel);
-        EditText pasteEdit = new EditText(this);
-        pasteEdit.setMinLines(4);
-        pasteEdit.setMaxLines(8);
-        pasteEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        pasteEdit.setHint("{\"title\": \"...\", \"url\": \"...\", ...}");
-        container.addView(pasteEdit);
-        Button pasteButton = new Button(this);
-        pasteButton.setText("导入粘贴的文本");
-        pasteButton.setOnClickListener(v -> {
-            String text = pasteEdit.getText().toString();
-            if (TextUtils.isEmpty(text.trim())) {
-                Notify.show("内容为空");
-                return;
-            }
-            runImportInBackground(() -> HkRuleManager.get().importText(text));
-        });
-        container.addView(pasteButton);
-
-        TextView fileLabel = new TextView(this);
-        fileLabel.setText("或从文件导入（.json / .hk / .hkzip）");
-        fileLabel.setPadding(0, dp(12), 0, 0);
-        container.addView(fileLabel);
-        Button fileButton = new Button(this);
-        fileButton.setText("选择文件…");
-        fileButton.setOnClickListener(v -> {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("*/*");
-            importFileLauncher.launch(intent);
-        });
-        container.addView(fileButton);
-
-        TextView cloudLabel = new TextView(this);
-        cloudLabel.setText("或输入云口令（云1~云10oooole/…）");
-        cloudLabel.setPadding(0, dp(12), 0, 0);
-        container.addView(cloudLabel);
-        EditText cloudEdit = new EditText(this);
-        cloudEdit.setSingleLine(true);
-        cloudEdit.setInputType(InputType.TYPE_CLASS_TEXT);
-        cloudEdit.setHint("云1oooole/…");
-        container.addView(cloudEdit);
-        Button cloudButton = new Button(this);
-        cloudButton.setText("导入云口令");
-        cloudButton.setOnClickListener(v -> {
-            String password = cloudEdit.getText().toString();
-            if (TextUtils.isEmpty(password.trim())) {
-                Notify.show("口令为空");
-                return;
-            }
-            runImportInBackground(() -> HkRuleManager.get().resolveCloudPassword(password));
-        });
-        container.addView(cloudButton);
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(container);
-        new WebHtvAlertDialogBuilder(this)
-                .setTitle("导入规则")
-                .setView(scroll)
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
-    }
-
-    /** 后台跑导入，成功弹“导入成功，是否打开？”（APK 的 q1 行为），失败 Toast + 记日志，不闪退。 */
-    private void runImportInBackground(ImportTask task) {
-        Task.execute(() -> {
-            HkRule imported;
-            try {
-                imported = task.run();
-            } catch (Throwable e) {
-                SpiderDebug.log("hk", "import rule failed: %s", e.toString());
-                String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                App.post(() -> Notify.show("导入失败：" + message));
-                return;
-            }
-            App.post(() -> showImportSuccessDialog(imported));
-        });
-    }
-
-    private void showImportSuccessDialog(HkRule imported) {
-        if (isFinishing() || isDestroyed()) return;
-        new WebHtvAlertDialogBuilder(this)
-                .setTitle("导入成功")
-                .setMessage("已导入规则“" + imported.title() + "”，是否打开？")
-                .setPositiveButton("打开", (dialog, which) -> start(this, imported, imported.title()))
-                .setNegativeButton("关闭", null)
-                .show();
-    }
-
-    /** 文件选择器回调：.hkzip（按文件名或 PK 魔数认）走 importHkZip，其余当规则文本走 importText。 */
-    private void importPickedFile(Uri uri) {
-        Task.execute(() -> {
-            try {
-                String name = displayNameOf(uri);
-                byte[] bytes = readUriBytes(uri);
-                HkRule imported;
-                if ((name != null && name.toLowerCase().endsWith(".hkzip")) || isZipBytes(bytes)) {
-                    File cache = new File(getCacheDir(), "hk_import_" + System.currentTimeMillis() + ".hkzip");
-                    try (FileOutputStream out = new FileOutputStream(cache)) {
-                        out.write(bytes);
-                    }
-                    try {
-                        imported = HkRuleManager.get().importHkZip(cache);
-                    } finally {
-                        cache.delete();
-                    }
-                } else {
-                    imported = HkRuleManager.get().importText(new String(bytes, StandardCharsets.UTF_8));
-                }
-                App.post(() -> showImportSuccessDialog(imported));
-            } catch (Throwable e) {
-                SpiderDebug.log("hk", "import file failed: %s", e.toString());
-                String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                App.post(() -> Notify.show("导入失败：" + message));
-            }
-        });
-    }
-
-    /** 导出选择器回调：先在缓存里写好 .hkzip，再拷到用户选的位置。 */
-    private void exportPickedFile(HkRule exportRule, Uri uri) {
-        Task.execute(() -> {
-            try {
-                File cache = new File(getCacheDir(), "hk_export_" + System.currentTimeMillis() + ".hkzip");
-                HkRuleManager.get().exportHkZip(exportRule, cache);
-                try (InputStream in = new java.io.FileInputStream(cache);
-                     OutputStream out = getContentResolver().openOutputStream(uri)) {
-                    if (out == null) throw new java.io.IOException("无法写入目标文件");
-                    byte[] buf = new byte[8192];
-                    int n;
-                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-                } finally {
-                    cache.delete();
-                }
-                App.post(() -> Notify.show("已导出“" + exportRule.title() + "”"));
-            } catch (Throwable e) {
-                SpiderDebug.log("hk", "export rule failed: %s", e.toString());
-                String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                App.post(() -> Notify.show("导出失败：" + message));
-            }
-        });
-    }
-
-    private String displayNameOf(Uri uri) {
-        try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst()) {
-                int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                if (index >= 0) return cursor.getString(index);
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
-    private byte[] readUriBytes(Uri uri) throws Exception {
-        try (InputStream in = getContentResolver().openInputStream(uri);
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            if (in == null) throw new java.io.IOException("无法读取文件");
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-            return out.toByteArray();
-        }
-    }
-
-    private static boolean isZipBytes(byte[] bytes) {
-        return bytes != null && bytes.length >= 4
-                && bytes[0] == 'P' && bytes[1] == 'K' && bytes[2] == 3 && bytes[3] == 4;
-    }
-
-    /** 后台导入任务（粘贴文本 / 云口令共用 runImportInBackground）。 */
-    private interface ImportTask {
-        HkRule run() throws Exception;
-    }
-
-    // ---------- 第 2 步：管理规则（打开 / 启用开关 / 导出 / 删除） ----------
-
-    /** 管理规则对话框：点标题打开，开关切启用/禁用，行内按钮导出或删除。 */
-    private void showManageDialog() {
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        container.setPadding(pad, dp(8), pad, dp(8));
-        AlertDialog dialog = new WebHtvAlertDialogBuilder(this)
-                .setTitle("管理规则")
-                .setView(new ScrollView(this) {{
-                    addView(container);
-                }})
-                .setPositiveButton("关闭", null)
-                .create();
-        refreshManageList(dialog, container);
-        dialog.show();
-    }
-
-    /** 重建管理列表行（删规则后调这里刷新，不重建整个弹窗）。 */
-    private void refreshManageList(AlertDialog dialog, LinearLayout container) {
-        container.removeAllViews();
-        List<HkRule> rules = HkRuleManager.get().list();
-        if (rules.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText("暂无已安装规则");
-            empty.setPadding(0, dp(8), 0, dp(8));
-            container.addView(empty);
-            return;
-        }
-        for (HkRule ruleItem : rules) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setPadding(0, dp(6), 0, dp(6));
-
-            TextView titleView = new TextView(this);
-            titleView.setText(ruleItem.title());
-            titleView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            titleView.setOnClickListener(v -> {
-                dialog.dismiss();
-                start(this, ruleItem, ruleItem.title());
-            });
-            row.addView(titleView);
-
-            Switch enabledSwitch = new Switch(this);
-            enabledSwitch.setChecked(HkRuleManager.get().isEnabled(ruleItem.title()));
-            enabledSwitch.setOnCheckedChangeListener((button, checked) -> {
-                HkRuleManager.get().setEnabled(ruleItem.title(), checked);
-                Notify.show(checked ? "已启用“" + ruleItem.title() + "”" : "已禁用“" + ruleItem.title() + "”，下次打开源列表生效");
-            });
-            row.addView(enabledSwitch);
-
-            Button exportButton = new Button(this);
-            exportButton.setText("导出");
-            exportButton.setOnClickListener(v -> {
-                pendingExportRule = ruleItem;
-                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("application/zip");
-                String name = HkRuleStore.fileNameFor(ruleItem.title());
-                if (name.endsWith(".json")) name = name.substring(0, name.length() - ".json".length());
-                intent.putExtra(Intent.EXTRA_TITLE, name + ".hkzip");
-                exportFileLauncher.launch(intent);
-            });
-            row.addView(exportButton);
-
-            Button deleteButton = new Button(this);
-            deleteButton.setText("删除");
-            deleteButton.setOnClickListener(v -> {
-                boolean ok = HkRuleManager.get().deleteRule(ruleItem.title());
-                Notify.show(ok ? "已删除“" + ruleItem.title() + "”" : "删除失败");
-                refreshManageList(dialog, container);
-            });
-            row.addView(deleteButton);
-
-            container.addView(row);
-        }
-    }
-
-    private int dp(int value) {
-        return (int) (value * getResources().getDisplayMetrics().density);
     }
 
     /** onCreate 读规则 JSON：先 "data"，再 "ruleKey"（静态 S/RULE_JSON → hk_temp_rule.txt）。 */
