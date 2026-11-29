@@ -26,4 +26,16 @@
         android:visible="false"
         app:iconTint="@android:color/white"
         app:showAsAction="always"/>
+    <!-- 海阔小程序分组专用：导入 / 管理规则。默认隐藏，仅海阔分组选中时显示；
+         放溢出菜单（不配图标）：工具栏已有 4 个常驻图标，再加两个会挤。 -->
+    <item
+        android:id="@+id/hk_import_rule"
+        android:title="@string/hk_import_rule"
+        android:visible="false"
+        app:showAsAction="never"/>
+    <item
+        android:id="@+id/hk_manage_rules"
+        android:title="@string/hk_manage_rules"
+        android:visible="false"
+        app:showAsAction="never"/>
 </menu>
