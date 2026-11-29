@@ -191,6 +191,18 @@ public class HkListFragment extends BaseFragment {
         return 3;
     }
 
+    /**
+     * 卡片标题剥 HTML 标签：规则标题常自带 HTML（如折叠卡/选中分类的
+     * {@code "<b><span style=\"color: ...\">..."}，原版按 HTML 渲染只显示可见文本），
+     * 咱们的 TextView 是纯文本，不剥就原样露出标签。只去标签留可见文本；
+     * 规则自带的 ““”” 等标记字符保留。不用 Html.fromHtml——它渲染不了
+     * {@code <span style="color:...">}。
+     */
+    private static String stripHtml(String title) {
+        if (title == null) return "";
+        return title.replaceAll("<[^>]*>", "");
+    }
+
     private void loadPage(int targetPage) {
         if (loading || rule == null) return;
         loading = true;
@@ -666,7 +678,7 @@ public class HkListFragment extends BaseFragment {
                 return;
             }
             Holder card = (Holder) holder;
-            card.binding.title.setText(item.getTitle());
+            card.binding.title.setText(stripHtml(item.getTitle()));
             card.binding.desc.setText(item.getDesc());
             ImgUtil.load(item.getTitle(), item.getPic(), card.binding.pic);
             card.itemView.setOnClickListener(v -> onCardClick(item, position));
@@ -743,7 +755,7 @@ public class HkListFragment extends BaseFragment {
                 // titleVisible=false → 不显示标题行；缺失时默认显示。
                 boolean showTitle = !"false".equalsIgnoreCase(item.extra("titleVisible"));
                 titleView.setVisibility(showTitle ? View.VISIBLE : View.GONE);
-                if (showTitle) titleView.setText(item.getTitle());
+                if (showTitle) titleView.setText(stripHtml(item.getTitle()));
                 editText.setHint(item.getDesc());
                 // type "textarea" + height 2 → 多行输入框（minLines 2）；其余单行。
                 if ("textarea".equalsIgnoreCase(item.extra("type")) && extraHeight(item) >= 2) {
