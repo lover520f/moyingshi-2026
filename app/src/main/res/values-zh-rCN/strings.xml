@@ -3348,6 +3348,10 @@
     <string name="local_source_remove">删除</string>
     <string name="lab_local_source_scan">扫描目录</string>
     <string name="lab_local_source_empty">暂无本地源</string>
+    <string name="lab_hk_group">海阔小程序</string>
+    <string name="lab_hk_empty">暂无已安装规则</string>
+    <string name="hk_import_rule">导入规则</string>
+    <string name="hk_manage_rules">管理规则</string>
     <string name="lab_local_source_count">%1$d 个本地源</string>
     <string name="lab_local_source_imported">已导入 %1$d 个本地源</string>
     <string name="lab_local_source_pruned">已清理 %1$d 个失效源</string>
