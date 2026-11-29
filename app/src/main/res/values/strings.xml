@@ -3356,6 +3356,10 @@
     <string name="local_source_remove">Delete</string>
     <string name="lab_local_source_scan">Scan folder</string>
     <string name="lab_local_source_empty">No local sources yet</string>
+    <string name="lab_hk_group">Haikuo Mini-Programs</string>
+    <string name="lab_hk_empty">No mini-programs installed yet</string>
+    <string name="hk_import_rule">Import rule</string>
+    <string name="hk_manage_rules">Manage rules</string>
     <string name="lab_local_source_count">%1$d local sources</string>
     <string name="lab_local_source_imported">Imported %1$d local sources</string>
     <string name="lab_local_source_pruned">Cleaned up %1$d stale sources</string>
