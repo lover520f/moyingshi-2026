@@ -179,8 +179,8 @@ public final class HkRuleStore {
     }
 
     /**
-     * 内置站点：供 LocalSource.getSites() 追加。站点 key/api 均为 "hk://&lt;标题&gt;"，
-     * 点开后由 SiteDialog 拦截进 HkListActivity（不走正常 setSite）。
+     * 内置站点：供实验室海阔分组（LabActivity.showHkRules）列出已启用规则。站点 key/api 均为 "hk://&lt;标题&gt;"，
+     * 点开后由 LabActivity 经 HkRuleLauncher 进 HkListActivity（不走正常 setSite）。
      * <p>
      * 第 2 步：被禁用的规则（SharedPreferences "hk_rule" 的 enabled_&lt;标题&gt; 为 false）
      * 不进列表；HkRuleManager 改开关/增删规则时会调 LocalSource.invalidate()，
