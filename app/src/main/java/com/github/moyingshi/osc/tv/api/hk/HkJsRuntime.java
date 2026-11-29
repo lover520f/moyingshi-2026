@@ -781,10 +781,15 @@ public class HkJsRuntime {
         }
     }
 
-    /** l2(url)：取数并准备文档（x12 列表求值前调）。hiker://empty 不取数，给空文档。 */
+    /** l2(url)：取数并准备文档（x12 列表求值前调）。hiker://empty 不取数，给空文档。
+     * 同时把 MY_URL 置进 Rhino 作用域：列表/搜索/详情求值都在本方法之后立即 eval 规则 JS，
+     * 规则常拿 MY_URL 分支（如详情规则按页面地址选集）；evalLazy/evalLazyDry 之后如需
+     * 改写仍以它们的 putProperty 为准。 */
     public String fetchDocument(String url) {
         synchronized (evalLock) {
             currentUrl = url == null ? "" : url;
+            ensureScope();
+            if (scope != null) ScriptableObject.putProperty(scope, "MY_URL", currentUrl);
             if (TextUtils.isEmpty(url) || url.startsWith("hiker://empty")) {
                 currentDoc = Jsoup.parse("", url == null ? "" : url);
                 currentDocUrl = currentUrl;
