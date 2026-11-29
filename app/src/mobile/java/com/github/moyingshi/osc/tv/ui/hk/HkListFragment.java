@@ -39,6 +39,7 @@ import com.github.moyingshi.osc.tv.ui.activity.VideoActivity;
 import com.github.moyingshi.osc.tv.ui.base.BaseFragment;
 import com.github.moyingshi.osc.tv.utils.ImgUtil;
 import com.github.moyingshi.osc.tv.utils.Notify;
+import com.github.moyingshi.osc.tv.utils.Sniffer;
 import com.github.moyingshi.osc.tv.utils.Util;
 
 import java.util.ArrayList;
@@ -319,7 +320,12 @@ public class HkListFragment extends BaseFragment {
             Notify.show("图片查看暂不支持");
             return;
         }
-        if (HkSession.isPlayable(url)) {
+        // 第 25 件：视频格式才直接播。HkSession.isPlayable 只看 scheme，http(s)
+        // 地址都会被当成视频——有详情规则的非视频地址（如详情页地址）会被误推播放器，
+        // 播放器拿一个 404 页面当视频播、一直转圈，退出还可能冻住。
+        // 这里复用 #8 修复同款判断 Sniffer.isVideoFormat（VideoActivity.setPlayer
+        // 也用它认推送直链）；无扩展名的视频地址兜底见下面第 4 路之后的 isPlayable。
+        if (Sniffer.isVideoFormat(url)) {
             HkPlay.play(requireActivity(), rule, item, url, linesJson, lineIndex);
             return;
         }
@@ -337,6 +343,12 @@ public class HkListFragment extends BaseFragment {
             // 求过一次，路由器不再重复求值；路由器内部按需把改写过的地址换进 item 副本。
             String detailUrl = url;
             executor.submit(() -> routeDetail(item, detailUrl, position));
+            return;
+        }
+        // 第 25 件兜底：无详情规则时，isPlayable 的老行为不变——无扩展名的
+        // 视频直链（如不带 .mp4 的直链）仍直接播，不弹“未解析出播放地址”。
+        if (HkSession.isPlayable(url)) {
+            HkPlay.play(requireActivity(), rule, item, url, linesJson, lineIndex);
             return;
         }
         Notify.show("小程序未解析出播放地址");
