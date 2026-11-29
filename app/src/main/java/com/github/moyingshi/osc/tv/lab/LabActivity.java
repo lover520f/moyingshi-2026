@@ -37,6 +37,11 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.github.moyingshi.osc.tv.App;
 import com.github.moyingshi.osc.tv.api.config.VodConfig;
+import com.github.moyingshi.osc.tv.api.hk.HkRule;
+import com.github.moyingshi.osc.tv.api.hk.HkRuleDialogs;
+import com.github.moyingshi.osc.tv.api.hk.HkRuleLauncher;
+import com.github.moyingshi.osc.tv.api.hk.HkRuleManager;
+import com.github.moyingshi.osc.tv.api.hk.HkRuleStore;
 import com.github.moyingshi.osc.tv.bean.Config;
 import com.github.moyingshi.osc.tv.bean.Site;
 import com.github.moyingshi.osc.tv.event.ConfigEvent;
@@ -73,6 +78,8 @@ public class LabActivity extends AppCompatActivity implements LabPackageAdapter.
     private static final String GROUP_ALL = "all";
     /** 本地源分组 id：下划线前缀，避免与 lab.json 里的分组 id 撞上。 */
     private static final String GROUP_LOCAL_SOURCE = "__local_source__";
+    /** 海阔小程序分组 id：下划线前缀，避免与 lab.json 里的分组 id 撞上。 */
+    private static final String GROUP_HK = "__haikuo__";
     private static final int[] SOURCE_MODES = {LabConfig.SOURCE_LOCAL, LabConfig.SOURCE_URL};
     public static final String EXTRA_SHOW_RUNNING = "show_running";
 
@@ -108,6 +115,24 @@ public class LabActivity extends AppCompatActivity implements LabPackageAdapter.
         if (TextUtils.isEmpty(path)) return;
         LocalSource.setScanDir(path);
         scanLocalDir(new File(path));
+    });
+
+    /** 海阔规则 opener：点规则 / 导入成功“打开” / 管理里点标题都进卡片页（走 main 侧的显式类名入口）。 */
+    private final HkRuleDialogs.Opener hkOpener = rule -> HkRuleLauncher.start(this, rule, rule.title());
+    /** 待导出的海阔规则（导出文件选择器回调用）。 */
+    private HkRule pendingExportHkRule;
+
+    /** 海阔规则导入文件选择器：回调走 HkRuleDialogs.importPickedFile，成功后刷新海阔分组。 */
+    private final ActivityResultLauncher<Intent> hkImportFileLauncher = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+        if (result.getData() == null || result.getData().getData() == null) return;
+        HkRuleDialogs.importPickedFile(this, result.getData().getData(), hkOpener, this::refreshHkGroup);
+    });
+
+    /** 海阔规则导出文件选择器：回调走 HkRuleDialogs.exportPickedFile。 */
+    private final ActivityResultLauncher<Intent> hkExportFileLauncher = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+        if (result.getData() == null || result.getData().getData() == null) return;
+        HkRuleDialogs.exportPickedFile(this, pendingExportHkRule, result.getData().getData());
+        pendingExportHkRule = null;
     });
 
     public static void start(Context context) {
@@ -147,6 +172,17 @@ public class LabActivity extends AppCompatActivity implements LabPackageAdapter.
             }
             if (id == R.id.scan_local_dir) {
                 pickLocalSourceDir();
+                return true;
+            }
+            if (id == R.id.hk_import_rule) {
+                HkRuleDialogs.showImportDialog(this, intent -> hkImportFileLauncher.launch(intent), hkOpener, this::refreshHkGroup);
+                return true;
+            }
+            if (id == R.id.hk_manage_rules) {
+                HkRuleDialogs.showManageDialog(this, (rule, intent) -> {
+                    pendingExportHkRule = rule;
+                    hkExportFileLauncher.launch(intent);
+                }, hkOpener, this::refreshHkGroup);
                 return true;
             }
             return false;
@@ -202,6 +238,8 @@ public class LabActivity extends AppCompatActivity implements LabPackageAdapter.
     @Override
     protected void onResume() {
         super.onResume();
+        // 从卡片页 / 导入管理页回来后刷新海阔分组（导入、开关、删除都在别的页面发生）。
+        if (GROUP_HK.equals(currentGroup) && localSourceAdapter != null) refreshHkGroup();
     }
 
     private void handleShowRunning(Intent intent) {
@@ -242,6 +280,8 @@ public class LabActivity extends AppCompatActivity implements LabPackageAdapter.
         groups.add(new LabGroupAdapter.Row(GROUP_ALL, "全部"));
         // 本地源分组只在手机端出现：实验室页手机 TV 共用，本地源是手机独占功能，TV 上不显示。
         if (!Util.isLeanback()) groups.add(new LabGroupAdapter.Row(GROUP_LOCAL_SOURCE, getString(R.string.setting_local_source)));
+        // 海阔小程序分组紧挨本地源分组，同样只在手机端出现。
+        if (!Util.isLeanback()) groups.add(new LabGroupAdapter.Row(GROUP_HK, getString(R.string.lab_hk_group)));
         List<LabModels.Item> all = new ArrayList<>();
         if (root != null && root.lists != null) {
             if (root.groups != null) {
@@ -262,7 +302,12 @@ public class LabActivity extends AppCompatActivity implements LabPackageAdapter.
             else showLocalSources();
             return;
         }
+        if (GROUP_HK.equals(currentGroup)) {
+            showHkRules();
+            return;
+        }
         setScanMenuVisible(false);
+        setHkMenuVisible(false);
         mBinding.empty.text.setText(R.string.lab_empty_no_source);
         if (mBinding.recycler.getAdapter() != packageAdapter) mBinding.recycler.setAdapter(packageAdapter);
         List<LabModels.Item> packages = new ArrayList<>();
@@ -395,9 +440,10 @@ public class LabActivity extends AppCompatActivity implements LabPackageAdapter.
         LabDetailActivity.start(this, item.name);
     }
 
-    /** 下拉刷新：本地源分组时重扫上次的扫描目录（弹窗“扫描全部”的行为），否则重载实验室配置。 */
+    /** 下拉刷新：本地源分组时重扫上次的扫描目录（弹窗“扫描全部”的行为），海阔分组时重读规则列表，否则重载实验室配置。 */
     private void onRefresh() {
         if (GROUP_LOCAL_SOURCE.equals(currentGroup)) scanLocalSourceDir();
+        else if (GROUP_HK.equals(currentGroup)) refreshHkGroup();
         else reload();
     }
 
@@ -411,6 +457,7 @@ public class LabActivity extends AppCompatActivity implements LabPackageAdapter.
         mBinding.empty.getRoot().setVisibility(View.GONE);
         mBinding.recycler.setVisibility(View.VISIBLE);
         setScanMenuVisible(true);
+        setHkMenuVisible(false);
         mBinding.progress.setVisibility(View.GONE);
         mBinding.swipeRefresh.setRefreshing(false);
     }
@@ -435,6 +482,7 @@ public class LabActivity extends AppCompatActivity implements LabPackageAdapter.
         mBinding.recycler.setVisibility(empty ? View.GONE : View.VISIBLE);
         mBinding.empty.text.setText(R.string.lab_local_source_empty);
         setScanMenuVisible(true);
+        setHkMenuVisible(false);
         mBinding.progress.setVisibility(View.GONE);
         mBinding.swipeRefresh.setRefreshing(false);
     }
@@ -443,6 +491,39 @@ public class LabActivity extends AppCompatActivity implements LabPackageAdapter.
         if (mBinding.toolbar.getMenu() == null) return;
         MenuItem item = mBinding.toolbar.getMenu().findItem(R.id.scan_local_dir);
         if (item != null) item.setVisible(visible);
+    }
+
+    /** 海阔小程序分组：导入 / 管理两项只在该分组选中时显示（与 setScanMenuVisible 同款）。 */
+    private void setHkMenuVisible(boolean visible) {
+        if (mBinding.toolbar.getMenu() == null) return;
+        MenuItem importItem = mBinding.toolbar.getMenu().findItem(R.id.hk_import_rule);
+        if (importItem != null) importItem.setVisible(visible);
+        MenuItem manageItem = mBinding.toolbar.getMenu().findItem(R.id.hk_manage_rules);
+        if (manageItem != null) manageItem.setVisible(visible);
+    }
+
+    /** 海阔分组当前视图：下拉刷新、导入、开关切换与删除后都走这里重读规则列表（只重读，不扫目录）。 */
+    private void refreshHkGroup() {
+        showHkRules();
+    }
+
+    /** 海阔小程序分组的列表：复用本地源适配器（点卡片、行末删除同一套），数据喂已启用规则的 hk:// 站点。 */
+    private void showHkRules() {
+        if (localSourceAdapter == null) {
+            localSourceAdapter = new LocalSourceAdapter(this);
+            localSourceAdapter.setCheckable(false).setCardBackground(true);
+        }
+        if (mBinding.recycler.getAdapter() != localSourceAdapter) mBinding.recycler.setAdapter(localSourceAdapter);
+        List<Site> sites = new ArrayList<>(HkRuleStore.builtinSites());
+        localSourceAdapter.setItems(sites);
+        boolean empty = sites.isEmpty();
+        mBinding.empty.getRoot().setVisibility(empty ? View.VISIBLE : View.GONE);
+        mBinding.recycler.setVisibility(empty ? View.GONE : View.VISIBLE);
+        mBinding.empty.text.setText(R.string.lab_hk_empty);
+        setScanMenuVisible(false);
+        setHkMenuVisible(true);
+        mBinding.progress.setVisibility(View.GONE);
+        mBinding.swipeRefresh.setRefreshing(false);
     }
 
     /** 重扫上次的扫描目录（未选过就从存储根目录扫），与弹窗“扫描全部”同款。 */
@@ -489,17 +570,33 @@ public class LabActivity extends AppCompatActivity implements LabPackageAdapter.
         FileChooser.from(localSourceLauncher).showDirectory();
     }
 
-    /** 点一条本地源：设为当前站源并回首页（与弹窗一致；首页在后台已收到事件刷新）。 */
+    /** 点一条本地源：设为当前站源并回首页（与弹窗一致；首页在后台已收到事件刷新）。
+     * 海阔分组里的 hk:// 行不走这条：按 key 里的标题取规则，进卡片页，留在实验室页不 finish。 */
     @Override
     public void onItemClick(Site item) {
+        if (GROUP_HK.equals(currentGroup)) {
+            if (item != null && item.getKey() != null && item.getKey().startsWith("hk://")) {
+                HkRule rule = HkRuleStore.load(item.getKey().substring(5));
+                if (rule != null) HkRuleLauncher.start(this, rule, rule.title());
+            }
+            return;
+        }
         VodConfig.get().setHome(item);
         ConfigEvent.vod();
         finish();
     }
 
-    /** 行末删除按钮：只删这一条，删完刷新列表并重载配置（与弹窗一致）。 */
+    /** 行末删除按钮：只删这一条，删完刷新列表并重载配置（与弹窗一致）。
+     * 海阔分组里的行删的是规则本身（HkRuleManager.deleteRule），不走本地源的删文件路径、不重载配置。 */
     @Override
     public void onDeleteClick(Site item) {
+        if (GROUP_HK.equals(currentGroup)) {
+            String title = item == null ? "" : item.getName();
+            boolean ok = !TextUtils.isEmpty(title) && HkRuleManager.get().deleteRule(title);
+            if (ok) refreshHkGroup();
+            Notify.show(ok ? "已删除“" + title + "”" : "删除失败");
+            return;
+        }
         LocalSource.removeByKeys(List.of(item.getKey()));
         refreshLocalSourceGroup();
         Notify.show(getString(R.string.lab_local_source_deleted, 1));
