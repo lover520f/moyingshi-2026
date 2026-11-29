@@ -1,6 +1,7 @@
 package androidx.media3.vlcplayer;
 
 import android.content.Context;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -35,6 +36,7 @@ import com.github.catvod.crawler.SpiderDebug;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
 
 import org.videolan.libvlc.LibVLC;
 import org.videolan.libvlc.Media;
@@ -46,6 +48,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * VLC 内核的 Media3 适配器：把 libvlc 的 {@link MediaPlayer} 包成
@@ -113,6 +117,15 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
     private boolean newlyRenderedFirstFrame;
     private boolean renderedFirstFrameSeen;
     private volatile boolean released;
+
+    // VLC 画面落点只在 attachViews 时按当前 surface 尺寸算一次，surface 之后改尺寸
+    // （进/出全屏、切画面比例）它不跟着重算，画面就一直停在起播时的小窗口里——
+    // 诊断版实测：surface 已是 2247x1264/2780x1264，画面仍约 67% 宽。
+    // mpv/ijk 同款做法：在 holder 上挂回调，尺寸变了就 detach→bind 重绑一次。
+    private SurfaceHolder surfaceCallbackHolder;
+    private int lastBoundSurfaceWidth;
+    private int lastBoundSurfaceHeight;
+    private boolean rebindingSurface;
 
     public VlcPlayer(Context context) {
         this(context, PlayerEngine.HARD);
@@ -213,12 +226,11 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
     @Override
     protected ListenableFuture<?> handleSetMediaItems(List<MediaItem> mediaItems, int startIndex, long startPositionMs) {
         // 换片先停掉旧媒体，避免 setMedia 之前旧片继续出声。
+        // 停是异步的：返回的 future 在 native stop 完成后才完成，Media3 会等它再跑
+        // prepare，旧流一定先停干净。
+        ListenableFuture<?> stopFuture = Futures.immediateVoidFuture();
         if (mediaSet) {
-            try {
-                mediaPlayer.stop();
-            } catch (Throwable ignored) {
-            }
-            mediaSet = false;
+            stopFuture = stopAsync(false);
         }
         mediaItem = mediaItems.isEmpty() ? null : mediaItems.get(0);
         pendingSeekPositionMs = mediaItem != null && startPositionMs > 0 ? startPositionMs : C.TIME_UNSET;
@@ -234,7 +246,7 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
         renderedFirstFrameSeen = false;
         currentPlayableUrl = null;
         resourceClassification = null;
-        return Futures.immediateVoidFuture();
+        return stopFuture;
     }
 
     @Override
@@ -246,9 +258,10 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
     @Override
     protected ListenableFuture<?> handleReplaceMediaItems(int fromIndex, int toIndex, List<MediaItem> mediaItems) {
         if (mediaItems.isEmpty()) {
-            stopInternal();
+            ListenableFuture<?> stopFuture = stopAsync(false);
             mediaItem = null;
             invalidateState();
+            return stopFuture;
         } else {
             mediaItem = mediaItems.get(0);
         }
@@ -257,11 +270,12 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
 
     @Override
     protected ListenableFuture<?> handleRemoveMediaItems(int fromIndex, int toIndex) {
-        stopInternal();
+        ListenableFuture<?> stopFuture = stopAsync(false);
         mediaItem = null;
         playbackState = Player.STATE_IDLE;
         loading = false;
-        return Futures.immediateVoidFuture();
+        invalidateState();
+        return stopFuture;
     }
 
     @Override
@@ -293,29 +307,36 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
 
     @Override
     protected ListenableFuture<?> handleStop() {
-        stopInternal();
-        return Futures.immediateVoidFuture();
+        return stopAsync(true);
     }
 
     @Override
     protected ListenableFuture<?> handleRelease() {
         released = true;
         stopStateRefresh();
-        stopInternal(false);
-        detachVideoOutput();
-        try {
-            mediaPlayer.release();
-        } catch (Throwable ignored) {
-        }
-        try {
-            hlsProxy.release();
-        } catch (Throwable ignored) {
-        }
-        try {
-            libVlc.release();
-        } catch (Throwable ignored) {
-        }
-        return Futures.immediateVoidFuture();
+        boolean hadMedia = mediaSet;
+        resetStopState(false);
+        // 释放全套放后台：native stop 会等 input 线程退出，卡在缓冲读流时能拖很久，
+        // 在主线程做就是这次的 ANR；detach/release/proxy/libVlc 顺序不变，只换线程。
+        SettableFuture<Void> future = SettableFuture.create();
+        STOP_EXECUTOR.execute(() -> {
+            if (hadMedia) nativeStop();
+            detachVideoOutput();
+            try {
+                mediaPlayer.release();
+            } catch (Throwable ignored) {
+            }
+            try {
+                hlsProxy.release();
+            } catch (Throwable ignored) {
+            }
+            try {
+                libVlc.release();
+            } catch (Throwable ignored) {
+            }
+            future.set(null);
+        });
+        return future;
     }
 
     @Override
@@ -664,11 +685,21 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
         return lower.contains(".mpd") || lower.contains("type=mpd") || lower.contains("format=mpd");
     }
 
-    private void stopInternal(boolean notifyState) {
-        try {
-            if (mediaSet) mediaPlayer.stop();
-        } catch (Throwable ignored) {
-        }
+    /**
+     * 停 native 播放器的专用单线程：libvlc_media_player_stop 是同步调用，会等 input
+     * 线程退出才返回；VLC 卡在缓冲读流时这一步能拖几秒甚至更久，在主线程调就是 ANR
+     *（v89 实测：主线程 vlc_cond_wait → libvlc_media_player_stop，Input dispatching
+     * timed out）。状态复位仍在主线程立即做，只把阻塞调用挪走；返回的 future 在
+     * native stop 完成后才完成，Media3 会等它再跑下一个操作。
+     */
+    private static final ExecutorService STOP_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "vlc-stop");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    /** 主线程上立即做的状态复位（不含阻塞调用）。 */
+    private void resetStopState(boolean notifyState) {
         mediaSet = false;
         prepared = false;
         loading = false;
@@ -677,8 +708,25 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
         if (notifyState) invalidateState();
     }
 
-    private void stopInternal() {
-        stopInternal(true);
+    /** 只调阻塞的 native stop，必须在 STOP_EXECUTOR 上跑，绝不在主线程调。 */
+    private void nativeStop() {
+        try {
+            mediaPlayer.stop();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 异步停播：状态立即复位，native stop 放后台，future 在 stop 完成后才完成。 */
+    private ListenableFuture<?> stopAsync(boolean notifyState) {
+        boolean hadMedia = mediaSet;
+        resetStopState(notifyState);
+        if (!hadMedia) return Futures.immediateVoidFuture();
+        SettableFuture<Void> future = SettableFuture.create();
+        STOP_EXECUTOR.execute(() -> {
+            nativeStop();
+            future.set(null);
+        });
+        return future;
     }
 
     private void startStateRefresh() {
@@ -748,13 +796,40 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
             int selectedVideo = safeTrackId(() -> mediaPlayer.getVideoTrack());
             int selectedAudio = safeTrackId(() -> mediaPlayer.getAudioTrack());
             int selectedSpu = safeTrackId(() -> mediaPlayer.getSpuTrack());
-            addTrackGroup(groups, C.TRACK_TYPE_VIDEO, mediaPlayer.getVideoTracks(), selectedVideo);
+            MediaPlayer.TrackDescription[] videoTracks = mediaPlayer.getVideoTracks();
+            int firstVideoId = firstVideoTrackId(videoTracks);
+            if (firstVideoId >= 0 && !hasTrackId(videoTracks, selectedVideo)) {
+                // libvlc 没报出已选视频轨（getVideoTrack() 返回 -1 或与描述 id 对不上）时，
+                // 像 mpv/ijk 一样把第一条视频轨当作已选上报：只改上报给 Media3 的 Tracks，
+                // 不动 libvlc 实际选轨。否则 PlayerView 认为没有视频轨，会一直把海报
+                //（exo_artwork）盖在画面上，只剩声音和进度在走。
+                SpiderDebug.log(TAG, "video track unselected, fallback to first id=%d reported=%d", firstVideoId, selectedVideo);
+                selectedVideo = firstVideoId;
+            }
+            addTrackGroup(groups, C.TRACK_TYPE_VIDEO, videoTracks, selectedVideo);
             addTrackGroup(groups, C.TRACK_TYPE_AUDIO, mediaPlayer.getAudioTracks(), selectedAudio);
             addTrackGroup(groups, C.TRACK_TYPE_TEXT, mediaPlayer.getSpuTracks(), selectedSpu);
             currentTracks = groups.isEmpty() ? Tracks.EMPTY : new Tracks(groups);
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "tracks refresh failed errorType=%s", e.getClass().getSimpleName());
         }
+    }
+
+    private static boolean hasTrackId(MediaPlayer.TrackDescription[] descriptions, int id) {
+        if (descriptions == null) return false;
+        for (MediaPlayer.TrackDescription description : descriptions) {
+            if (description != null && description.id == id) return true;
+        }
+        return false;
+    }
+
+    /** 返回第一条非空视频轨的 libvlc id，没有则返回 -1。 */
+    private static int firstVideoTrackId(MediaPlayer.TrackDescription[] descriptions) {
+        if (descriptions == null) return -1;
+        for (MediaPlayer.TrackDescription description : descriptions) {
+            if (description != null) return description.id;
+        }
+        return -1;
     }
 
     private int safeTrackId(TrackIdSupplier supplier) {
@@ -772,12 +847,23 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
     private void addTrackGroup(List<Tracks.Group> groups, int type,
                                MediaPlayer.TrackDescription[] descriptions, int selectedId) {
         if (descriptions == null) return;
+        // libvlc 的 TrackDescription 只有 id/name，没有编码信息，只能用通用占位 mime。
+        // 但必须给一个：TrackGroup 的 type 是从 Format.sampleMimeType（为空时看
+        // containerMimeType）推导的；不给 mime 时 type 全是 UNKNOWN，PlayerView 的
+        // isTypeSelected(VIDEO) 永远为 false，海报就一直盖在画面上——v91 只改了
+        // selected 标志，没改 type，所以没生效。mpv/ijk 都给了 mime，只有 VLC 漏了。
+        String sampleMimeType = switch (type) {
+            case C.TRACK_TYPE_VIDEO -> MimeTypes.VIDEO_UNKNOWN;
+            case C.TRACK_TYPE_AUDIO -> MimeTypes.AUDIO_UNKNOWN;
+            default -> MimeTypes.TEXT_VTT;
+        };
         for (MediaPlayer.TrackDescription description : descriptions) {
             if (description == null) continue;
             String label = description.name == null || description.name.isEmpty() ? null : description.name;
             Format format = new Format.Builder()
                     .setId(type + ":" + description.id)
                     .setLabel(label)
+                    .setSampleMimeType(sampleMimeType)
                     .build();
             boolean selected = description.id == selectedId;
             TrackGroup group = new TrackGroup("vlc:" + type + ":" + description.id, format);
@@ -811,7 +897,14 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
             }
             if (!vout.areViewsAttached()) {
                 vout.attachViews(this);
+                // 落点按这次 attach 时的 surface 尺寸算；之后尺寸再变由 surfaceCallback 重绑。
+                // 注意：只有真正 attach 才更新，没 attach 时不更新——否则一次没重绑的
+                // bind 会把新尺寸记成“已绑定”，surfaceChanged 再来时就直接跳过了。
+                updateLastBoundSurfaceSize();
             }
+            // 挂在 holder 上（mpv/ijk 同款）：surface 改尺寸时重绑，libVLC 才重新落点。
+            // 放 attach 之后，避免 addCallback 立即回放 surfaceCreated 造成重入。
+            registerSurfaceCallback(surfaceHolderOf(videoOutput));
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "bind surface failed errorType=%s", e.getClass().getSimpleName());
         }
@@ -825,6 +918,98 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
         } catch (Throwable ignored) {
         }
     }
+
+    /**
+     * surface 尺寸变了：detach→bind 逼 libVLC 按当前 surface 重新落点。
+     * 只换视频输出，不碰播放状态（不断流、不 seek、不改音量/倍速）。
+     */
+    private void rebindVideoOutput() {
+        if (released || rebindingSurface || mediaPlayer == null || videoOutput == null) return;
+        rebindingSurface = true;
+        try {
+            detachVideoOutput();
+            bindVideoOutput();
+        } finally {
+            rebindingSurface = false;
+        }
+    }
+
+    /**
+     * 画面比例/全屏导致 surface 尺寸变了时用：读当前 holder 尺寸，
+     * 与上次 attach 时的尺寸不同才 detach→bind，否则直接返回。
+     * 给 PlaybackActivity 的 applyResizeModeNow 兜底（surfaceChanged 没触发的路径），
+     * 不碰播放状态，不动 EXO/mpv/ijk。
+     */
+    public void rebindVideoOutputForResize() {
+        if (released || mediaPlayer == null || videoOutput == null || !mediaSet) return;
+        SurfaceHolder holder = surfaceHolderOf(videoOutput);
+        if (holder == null || holder.getSurfaceFrame() == null) return;
+        Rect frame = holder.getSurfaceFrame();
+        if (frame.width() <= 0 || frame.height() <= 0) return;
+        if (frame.width() == lastBoundSurfaceWidth && frame.height() == lastBoundSurfaceHeight) return;
+        SpiderDebug.log(TAG, "rebind for resize surface=%dx%d lastBound=%dx%d",
+                frame.width(), frame.height(), lastBoundSurfaceWidth, lastBoundSurfaceHeight);
+        rebindVideoOutput();
+    }
+
+    @Nullable
+    private static SurfaceHolder surfaceHolderOf(@Nullable Object output) {
+        if (output instanceof SurfaceView view) return view.getHolder();
+        if (output instanceof SurfaceHolder holder) return holder;
+        return null;
+    }
+
+    private void updateLastBoundSurfaceSize() {
+        SurfaceHolder holder = surfaceHolderOf(videoOutput);
+        if (holder == null || holder.getSurfaceFrame() == null) return;
+        Rect frame = holder.getSurfaceFrame();
+        if (frame.width() > 0 && frame.height() > 0) {
+            lastBoundSurfaceWidth = frame.width();
+            lastBoundSurfaceHeight = frame.height();
+        }
+    }
+
+    private void registerSurfaceCallback(@Nullable SurfaceHolder holder) {
+        if (holder == null || holder == surfaceCallbackHolder) return;
+        if (surfaceCallbackHolder != null) {
+            try {
+                surfaceCallbackHolder.removeCallback(surfaceCallback);
+            } catch (Throwable ignored) {
+            }
+        }
+        surfaceCallbackHolder = holder;
+        try {
+            holder.addCallback(surfaceCallback);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private final SurfaceHolder.Callback surfaceCallback = new SurfaceHolder.Callback() {
+        @Override
+        public void surfaceCreated(SurfaceHolder holder) {
+            if (released) return;
+            // 新 surface：按 mpv/ijk 同款做法重新接一次；surfaceChanged 紧接着会带真实尺寸再来。
+            bindVideoOutput();
+        }
+
+        @Override
+        public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            if (released || width <= 0 || height <= 0) return;
+            if (width == lastBoundSurfaceWidth && height == lastBoundSurfaceHeight) return;
+            // surface 尺寸变了（进/出全屏、切画面比例），但 libVLC 的落点还停在上一次
+            // attach 时的尺寸上。没起播时 openCurrent/Playing 事件里自会 bind，这里只处理已起播。
+            if (!mediaSet) return;
+            SpiderDebug.log(TAG, "surface resized %dx%d lastBound=%dx%d rebind",
+                    width, height, lastBoundSurfaceWidth, lastBoundSurfaceHeight);
+            rebindVideoOutput();
+        }
+
+        @Override
+        public void surfaceDestroyed(SurfaceHolder holder) {
+            if (released) return;
+            detachVideoOutput();
+        }
+    };
 
     private String summarizeUrl() {
         String url = currentPlayableUrl;

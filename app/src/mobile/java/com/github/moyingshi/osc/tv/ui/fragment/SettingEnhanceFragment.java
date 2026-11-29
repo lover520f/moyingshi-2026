@@ -13,6 +13,7 @@ import androidx.annotation.Nullable;
 import androidx.viewbinding.ViewBinding;
 
 import com.github.moyingshi.osc.tv.R;
+import com.github.moyingshi.osc.tv.bean.AiConfig;
 import com.github.moyingshi.osc.tv.bean.AudioConfig;
 import com.github.moyingshi.osc.tv.bean.ComicSourceConfig;
 import com.github.moyingshi.osc.tv.bean.NovelSourceConfig;
@@ -43,6 +44,8 @@ import com.github.moyingshi.osc.tv.ui.dialog.CustomCspDialog;
 import com.github.moyingshi.osc.tv.ui.dialog.DebugLogDialog;
 import com.github.moyingshi.osc.tv.ui.dialog.GitCloudDialog;
 import com.github.moyingshi.osc.tv.ui.dialog.LoginStateLearnDialog;
+import com.github.moyingshi.osc.tv.server.LanPeers;
+import com.github.moyingshi.osc.tv.ui.dialog.LanPairingDialog;
 import com.github.moyingshi.osc.tv.ui.dialog.ManagePageDialog;
 import com.github.moyingshi.osc.tv.ui.dialog.OneKeySyncDialog;
 import com.github.moyingshi.osc.tv.ui.dialog.RemoteTrustDialog;
@@ -102,6 +105,7 @@ public class SettingEnhanceFragment extends BaseFragment {
         mBinding.labNav.setOnClickListener(this::setLabNav);
         mBinding.localSourceDialog.setOnClickListener(this::setLocalSourceDialog);
         mBinding.diceEntry.setOnClickListener(this::setDiceEntry);
+        mBinding.aiEntry.setOnClickListener(this::openAiSettings);
         mBinding.driveCheck.setOnClickListener(this::setDriveCheck);
         mBinding.siteName.setOnClickListener(this::setSiteName);
         mBinding.localReader.setOnClickListener(this::setLocalReader);
@@ -153,6 +157,7 @@ public class SettingEnhanceFragment extends BaseFragment {
             setText();
             return true;
         });
+        mBinding.lanPairing.setOnClickListener(view -> LanPairingDialog.show(this, this::updateLanPairing));
     }
 
     private void reorderItems() {
@@ -162,6 +167,7 @@ public class SettingEnhanceFragment extends BaseFragment {
                 mBinding.labNav,
                 mBinding.localSourceDialog,
                 mBinding.diceEntry,
+                mBinding.aiEntry,
                 mBinding.customCsp,
                 mBinding.webHomeExtension,
                 mBinding.gitCloud,
@@ -198,6 +204,7 @@ public class SettingEnhanceFragment extends BaseFragment {
         safeSet("labNav", mBinding.labNavText, () -> getSwitch(Setting.isLabNav()));
         safeSet("localSourceDialog", mBinding.localSourceDialogText, () -> getSwitch(Setting.isLocalSourceDialog()));
         safeSet("diceEntry", mBinding.diceEntryText, () -> getSwitch(Setting.isDiceEntry()));
+        safeSet("aiEntry", mBinding.aiEntryText, this::getAiEntryText);
         safeSet("driveCheck", mBinding.driveCheckText, () -> getSwitch(Setting.isDriveCheck()));
         safeSet("siteName", mBinding.siteNameText, () -> getString(R.string.setting_site_name_summary, SiteNameStore.count()));
         safeSet("novelSource", mBinding.novelSourceText, () -> getSwitch(!NovelSourceConfig.get().getDisplayRules().isEmpty()));
@@ -219,6 +226,7 @@ public class SettingEnhanceFragment extends BaseFragment {
         safeSet("playbackWebhook", mBinding.playbackWebhookText, () -> ViewingRecordSyncStore.summary(requireContext()));
         safeSet("managePage", mBinding.managePageText, () -> getString(R.string.manage_page_web));
         safeSet("smbBrowser", mBinding.smbBrowserText, () -> getString(Setting.isSmbBrowserEnabled() ? R.string.setting_enable : R.string.setting_disable));
+        updateLanPairing();
         safeSet("remoteTrust", mBinding.remoteTrustText, () -> RemoteStore.summary(requireContext()));
         safeSet("gitCloud", mBinding.gitCloudText, () -> getString(R.string.git_cloud_account_count, GitCloudAccountStore.list().size()));
         safeSet("pluginManager", mBinding.pluginManagerText, () -> getString(R.string.plugin_manager_entry_count, PluginSourceConfig.get().entries().size()));
@@ -347,6 +355,17 @@ public class SettingEnhanceFragment extends BaseFragment {
         setSummary(mBinding.localSourceDialogText, getSwitch(Setting.isLocalSourceDialog()));
     }
 
+    /** AI 功能入口：进 AI 配置页（SettingAiFragment，第 8 页），总开关状态见该页首行。 */
+    private void openAiSettings(View view) {
+        if (requireActivity() instanceof HomeActivity activity) activity.change(8);
+    }
+
+    private String getAiEntryText() {
+        AiConfig config = AiConfig.objectFrom(Setting.getAiConfig());
+        if (!config.isEnabled()) return getSwitch(false);
+        return config.isReady() ? getString(R.string.setting_configured) : getString(R.string.setting_unconfigured);
+    }
+
     /** 喜好选片入口开关：默认开；关则首页搜索条里的骰子按钮隐藏，开则恢复。 */
     private void setDiceEntry(View view) {
         Setting.putDiceEntry(!Setting.isDiceEntry());
@@ -443,6 +462,10 @@ public class SettingEnhanceFragment extends BaseFragment {
     @Override
     public void onHiddenChanged(boolean hidden) {
         if (!hidden) setText();
+    }
+
+    private void updateLanPairing() {
+        if (mBinding != null) LanPairingDialog.updateSummary(mBinding.lanPairingText);
     }
 
     @Override

@@ -206,6 +206,11 @@
     <string name="setting_ai_group_recommendation">Recommendations</string>
     <string name="setting_ai_group_detection">Content detection</string>
     <string name="setting_ai_group_subtitle">Subtitles</string>
+    <string name="setting_ai_home_recommend">首页“为你推荐”</string>
+    <string name="setting_ai_dice_reason">喜好摇片 AI 理由与找相似</string>
+    <string name="setting_ai_viewing_report">“我的”页 AI 观影报告</string>
+    <string name="setting_ai_search_suggest">搜索 AI 建议</string>
+    <string name="setting_ai_subtitle_translate">AI 字幕翻译</string>
     <string name="setting_personal">Personal</string>
     <string name="setting_group_rule">Group rules</string>
     <string name="setting_group_rule_summary">Enabled %1$d / %2$d</string>
@@ -1608,6 +1613,9 @@
     <string name="subtitle_realtime_model_memory_available_low">Available memory is low. Close background apps and try again</string>
     <string name="subtitle_realtime_model_storage_low">At least %1$d MB of free storage is required</string>
     <string name="subtitle_ai_translate_title">AI subtitle translation</string>
+    <string name="subtitle_ai_translate_episode">AI 翻译本集字幕</string>
+    <string name="subtitle_ai_translate_target_language">翻译目标语言</string>
+    <string name="subtitle_ai_translate_no_subtitle">当前没有可翻译的字幕，请先搜索字幕</string>
     <string name="subtitle_ai_translate_message">Translate this subtitle to Chinese with the current AI configuration?</string>
     <string name="subtitle_ai_translate_action">AI translate to Chinese</string>
     <string name="subtitle_ai_regenerate_action">Regenerate AI subtitle</string>
@@ -1696,6 +1704,8 @@
     <string name="site_group_sort_cancelled">Group reorder canceled</string>
     <string name="search_record">History</string>
     <string name="search_suggest">Suggest</string>
+    <string name="ai_search_suggest_title">AI 建议</string>
+    <string name="ai_search_suggestion">AI 建议：%1$s</string>
     <string name="search_hot">Hot</string>
     <string name="search_hot_tv">TV</string>
     <string name="search_hot_movie">Movie</string>
@@ -1782,6 +1792,7 @@
     <string name="home_empty_description">The content source returned no items.</string>
     <string name="home_empty_action">Reload</string>
     <string name="home_continue_watching">Continue Watching</string>
+    <string name="home_ai_recommend">为你推荐</string>
     <string name="home_filter_title">Filter</string>
     <!--
         "No content source configured yet" empty state: the state right after an app reset,
@@ -2350,6 +2361,7 @@
     <string name="dialog_ai_endpoint_hint">https://api.openai.com/v1/responses</string>
     <string name="dialog_ai_api_key_label">API key</string>
     <string name="dialog_ai_api_key_hint">sk-...</string>
+    <string name="dialog_ai_key_invalid">Saved AI key is no longer readable, please enter it again</string>
     <string name="dialog_ai_model_label">Model</string>
     <string name="dialog_ai_model_hint">gpt-4.1-mini</string>
     <string name="dialog_ai_fetch_models">Fetch</string>
@@ -2370,6 +2382,30 @@
     <string name="dialog_ai_test_running">Testing AI configuration...</string>
     <string name="dialog_ai_test_success">AI test passed: %1$s (time %2$s)</string>
     <string name="dialog_ai_test_failed">AI test failed: %1$s (time %2$s)</string>
+    <string name="dialog_ai_mode_label">AI service</string>
+    <string-array name="dialog_ai_mode_labels">
+        <item>Relay (recommended, no key needed)</item>
+        <item>My own key</item>
+    </string-array>
+    <string name="dialog_ai_relay_url_label">Relay address</string>
+    <string name="dialog_ai_relay_url_hint">https://ai-relay.&lt;subdomain&gt;.workers.dev</string>
+    <string name="dialog_ai_relay_status_label">Relay status</string>
+    <string name="dialog_ai_relay_connected">Relay: connected</string>
+    <string name="dialog_ai_relay_connecting">Relay: connecting…</string>
+    <string name="dialog_ai_relay_not_configured">Relay: not configured</string>
+    <string name="dialog_ai_relay_disabled">Relay: AI service is off</string>
+    <string name="dialog_ai_relay_unreachable">Relay: unreachable</string>
+    <string name="dialog_ai_relay_usage">Used this month: about %1$s</string>
+    <string name="dialog_ai_relay_usage_unknown">Used this month: —</string>
+    <string name="dialog_ai_relay_over_limit_suffix"> (limit reached)</string>
+    <string name="dialog_ai_relay_device_registered">Device: registered</string>
+    <string name="dialog_ai_relay_device_unregistered">Device: not registered</string>
+    <string name="dialog_ai_relay_model">Relay model: %1$s</string>
+    <string name="dialog_ai_relay_reset">Reset AI identity</string>
+    <string name="dialog_ai_relay_reset_running">Resetting AI identity…</string>
+    <string name="dialog_ai_relay_reset_success">AI identity reset. A new device token was registered.</string>
+    <string name="dialog_ai_relay_reset_cleared">Local AI identity cleared. It will register again after AI is enabled.</string>
+    <string name="dialog_ai_relay_reset_failed">Failed to reset AI identity. Check the relay address and network, then try again.</string>
     <string name="ai_recommendation_info_title">Recommendation details</string>
     <string name="ai_recommendation_reason_label">Recommendation reason</string>
     <string name="recommendation_not_interested">Not interested</string>
@@ -2507,6 +2543,10 @@
     <!-- Viewing Report -->
     <string name="menu_viewing_report">Viewing Report</string>
     <string name="viewing_report_title">🎬 Your Viewing Report</string>
+    <string name="ai_report_generate">生成 AI 报告</string>
+    <string name="ai_report_confirm_title">生成 AI 观影报告</string>
+    <string name="ai_report_confirm_message">将把以下聚合统计发给 AI 生成报告（只发合计与分布，不含具体哪天几点看了哪集）：\n%1$s</string>
+    <string name="ai_report_not_ready">请先在 AI 功能里启用并配置 AI</string>
     <string name="viewing_report_select_range">Select Report Range</string>
     <string name="viewing_report_generate">Generate Report</string>
     <string name="viewing_report_refresh">Refresh</string>
@@ -3342,6 +3382,7 @@
     <string name="module_status_installed">Installed</string>
     <string name="module_status_outdated">Outdated</string>
     <string name="module_status_corrupt">Corrupted</string>
+    <string name="module_disabled_hint">Module is off. Turn the switch on to use it.</string>
     <string name="module_downloading">Downloading %1$d%%</string>
     <string name="module_mobile_confirm">You are on mobile data. Download about %1$s. Continue?</string>
     <string name="module_install_success">Module installed</string>
@@ -3426,6 +3467,9 @@
     <string name="dice_shaking">摇片中…</string>
     <string name="dice_result_title">摇出的片</string>
     <string name="dice_block">避雷</string>
+    <string name="dice_similar">找相似</string>
+    <string name="dice_similar_searching">正在找一部像它的…</string>
+    <string name="dice_similar_not_found">没找到像它的，换一部试试</string>
     <string name="dice_category_title">类别</string>
     <string name="dice_preset_save_chip">+ 保存</string>
     <string name="dice_history_reshake">再摇一次</string>
