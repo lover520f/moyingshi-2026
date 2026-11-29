@@ -71,13 +71,16 @@ public final class HkListEvalTask implements Callable<List<HkItem>> {
             List<HkItem> result = runtime.getResults();
             if (result.isEmpty()) {
                 SpiderDebug.log("HkJsRuntime", "list empty rule=%s url=%s", key, listUrl);
+                HkLastError.recordEmpty(key, listUrl);
             }
             return new ArrayList<>(result);
         } catch (HkEvalGuard.HkSupersededException e) {
             SpiderDebug.log("HkJsRuntime", "list eval superseded rule=%s", key);
+            HkLastError.record(key, "超驰：被更新的同规则求值取代");
             return new ArrayList<>();
         } catch (Throwable e) {
             SpiderDebug.log("HkJsRuntime", "list eval failed rule=%s: %s", key, e.toString());
+            HkLastError.record(key, e.toString());
             return new ArrayList<>();
         }
     }

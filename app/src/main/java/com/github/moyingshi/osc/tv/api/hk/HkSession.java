@@ -402,6 +402,7 @@ public final class HkSession {
             HkEngine.ensureInit(runtime);
         } catch (Throwable e) {
             SpiderDebug.log("hk", "session list init failed: %s", e.toString());
+            HkLastError.record(HkEngine.ruleKey(rule), e.toString());
             return new ArrayList<>();
         }
         return HkListEvalTask.evalList(runtime, rule, url, p);
