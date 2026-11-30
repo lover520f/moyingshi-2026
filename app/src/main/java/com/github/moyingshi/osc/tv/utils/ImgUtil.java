@@ -141,8 +141,14 @@ public class ImgUtil {
         if (url.contains("@Headers=")) hasReferer |= addHeader(builder, param = url.split("@Headers=")[1].split("@")[0]);
         if (url.contains("@Cookie=")) builder.addHeader(HttpHeaders.COOKIE, param = url.split("@Cookie=")[1].split("@")[0]);
         if (url.contains("@Referer=")) {
-            builder.addHeader(HttpHeaders.REFERER, param = url.split("@Referer=")[1].split("@")[0]);
-            hasReferer = true;
+            // #24：@Referer= 值为空时不加 Referer 请求头（空头本身无意义，部分 CDN 会拒）；
+            // param 的赋值保留（下面 url.split("@")[0] 剥指令仍要靠它）；hasReferer 只在
+            // 真正加了非空 Referer 时才置 true，否则豆瓣图的策略仍能生效。
+            param = url.split("@Referer=")[1].split("@")[0];
+            if (!TextUtils.isEmpty(param)) {
+                builder.addHeader(HttpHeaders.REFERER, param);
+                hasReferer = true;
+            }
         }
         if (url.contains("@User-Agent=")) builder.addHeader(HttpHeaders.USER_AGENT, param = url.split("@User-Agent=")[1].split("@")[0]);
         url = param == null ? url : url.split("@")[0];
