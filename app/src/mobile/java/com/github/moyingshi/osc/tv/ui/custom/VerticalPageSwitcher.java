@@ -61,15 +61,16 @@ public class VerticalPageSwitcher {
 
     @SuppressLint("ClickableViewAccessibility")
     public boolean onTouchEvent(MotionEvent event) {
+        if (peer == null) return false;
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 reset();
+                if (page == null || peer == null || !listener.isEnabled()) return false;
                 page.animate().cancel();
                 page.setTranslationY(0f);
                 page.setAlpha(1f);
                 peer.animate().cancel();
                 peer.setVisibility(View.GONE);
-                if (!listener.isEnabled()) return false;
                 height = page.getHeight();
                 syncPeerGeometry();
                 downX = event.getRawX();
