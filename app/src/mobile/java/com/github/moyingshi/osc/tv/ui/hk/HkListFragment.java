@@ -4,6 +4,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
+import android.text.Html;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -205,14 +206,28 @@ public class HkListFragment extends BaseFragment {
         return title.replaceAll("<[^>]*>", "");
     }
 
-    /** 空页原因截断：最多两行，每行最多 60 字，超长加“…”（布局不动，复用现有 empty TextView）。 */
+    /**
+     * 卡片标题按 HTML 渲染：规则标题常自带 HTML（如折叠卡/选中分类的
+     * {@code "<b><span style=\"color: ...\">..."}，原版按 HTML 渲染），纯文本标题
+     * 不受影响。fromHtml 结果为空时回退 stripHtml。
+     * 注：Android Html 不渲染 {@code <span style="color:...">}，颜色仍不显示；
+     * {@code <b>} 等标签正常渲染。
+     */
+    private static CharSequence renderTitle(String title) {
+        if (title == null) return "";
+        CharSequence rendered = Html.fromHtml(title, Html.FROM_HTML_MODE_LEGACY);
+        if (rendered == null || rendered.toString().trim().isEmpty()) return stripHtml(title);
+        return rendered;
+    }
+
+    /** 空页原因截断：最多三行，每行最多 90 字，超长加“…”（布局不动，复用现有 empty TextView）。 */
     private static String clipReason(String reason) {
         if (reason == null) return "";
         String[] lines = reason.split("\n");
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < Math.min(2, lines.length); i++) {
+        for (int i = 0; i < Math.min(3, lines.length); i++) {
             String line = lines[i].trim();
-            if (line.length() > 60) line = line.substring(0, 60) + "…";
+            if (line.length() > 90) line = line.substring(0, 90) + "…";
             if (sb.length() > 0) sb.append('\n');
             sb.append(line);
         }
@@ -704,7 +719,7 @@ public class HkListFragment extends BaseFragment {
                 return;
             }
             Holder card = (Holder) holder;
-            card.binding.title.setText(stripHtml(item.getTitle()));
+            card.binding.title.setText(renderTitle(item.getTitle()));
             card.binding.desc.setText(item.getDesc());
             ImgUtil.load(item.getTitle(), item.getPic(), card.binding.pic);
             card.itemView.setOnClickListener(v -> onCardClick(item, position));
@@ -781,7 +796,7 @@ public class HkListFragment extends BaseFragment {
                 // titleVisible=false → 不显示标题行；缺失时默认显示。
                 boolean showTitle = !"false".equalsIgnoreCase(item.extra("titleVisible"));
                 titleView.setVisibility(showTitle ? View.VISIBLE : View.GONE);
-                if (showTitle) titleView.setText(stripHtml(item.getTitle()));
+                if (showTitle) titleView.setText(renderTitle(item.getTitle()));
                 editText.setHint(item.getDesc());
                 // type "textarea" + height 2 → 多行输入框（minLines 2）；其余单行。
                 if ("textarea".equalsIgnoreCase(item.extra("type")) && extraHeight(item) >= 2) {
