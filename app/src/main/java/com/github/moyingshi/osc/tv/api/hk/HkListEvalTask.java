@@ -163,16 +163,12 @@ public final class HkListEvalTask implements Callable<List<HkItem>> {
     /** MY_KEYWORD 置进 Rhino 作用域（x12 搜索分支）；失败只记日志，不阻断求值。 */
     private static void setKeywordBestEffort(HkJsRuntime runtime, String keyword) {
         try {
-            runtime.evalJs("var MY_KEYWORD = " + jsStringLiteral(keyword) + ";", "search");
+            // #24：putProperty 进 base scope——evalJs 现在每次求值用全新子作用域，
+            // 再经 evalJs 声明 var MY_KEYWORD 会随子作用域丢弃，搜索规则读不到。
+            runtime.setKeyword(keyword);
         } catch (Throwable e) {
             SpiderDebug.log("HkJsRuntime", "set MY_KEYWORD failed: %s", e.toString());
         }
-    }
-
-    /** JS 单引号字符串字面量（\ / ' / 换行 / 回车 / 制表转义）。 */
-    private static String jsStringLiteral(String s) {
-        if (s == null) return "''";
-        return "'" + s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "'";
     }
 
     public static boolean isJsRule(HkRule rule) {

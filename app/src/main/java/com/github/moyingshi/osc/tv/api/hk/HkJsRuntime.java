@@ -342,7 +342,8 @@ public class HkJsRuntime {
         String pre = rule.preRule();
         if (TextUtils.isEmpty(pre)) return;
         try {
-            evalRule(pre);
+            // #24：preRule 走 base scope（见 evalJsOnBase）——其 var 声明要留给后续求值读。
+            evalJsOnBase(pre, "preRule");
         } catch (Throwable e) {
             SpiderDebug.log("HkJsRuntime", "preRule failed: %s", e.toString());
         }
@@ -694,7 +695,7 @@ public class HkJsRuntime {
             Context cx = enterContext();
             try {
                 if (!myParams.isEmpty()) ScriptableObject.putProperty(scope, "MY_PARAMS", myParams);
-                Object result = cx.evaluateString(scope, js, baseUrl == null ? "eval" : baseUrl, 1, null);
+                Object result = cx.evaluateString(newEvalScope(cx), js, baseUrl == null ? "eval" : baseUrl, 1, null);
                 if (result == null || result instanceof Undefined) return "";
                 return Context.toString(result);
             } catch (Throwable e) {
@@ -706,12 +707,74 @@ public class HkJsRuntime {
         }
     }
 
+    /**
+     * 每次顶层求值建一个全新子作用域（#24，修 const 重声明崩溃）。
+     * <p>
+     * 规则 JS 常在顶层声明 const/let（如星辰 find_rule 的 `const page = MY_PAGE`、
+     * dt 子规则的 10 个 const/let）。以前每次求值都直接跑在 init 时建好的同一个
+     * {@code scope} 里，第二次求值（点分类 → refreshPage → 重跑列表）必然抛
+     * `TypeError: 重新声明了常量 page`。子作用域的做法是：每次求值新建一个
+     * scope（父作用域与原型都是 base scope），const/let 声明落在子作用域里，
+     * 求值完即弃，下次求值又是全新的——原版海阔每次求值新环境的同款语义。
+     * <p>
+     * 共享状态不受影响：MY_URL/MY_PAGE/MY_PARAMS/input/MY_POSITION/dryRun 都是
+     * putProperty 置进 base scope 的普通属性，子作用域经作用域链读到；MY_RULE 是
+     * base scope 里的 var；vars/myVars/items/hkStore 是 Java 侧 map；插件函数定义
+     * 在 base scope。find_rule 内嵌套 eval 的 dt 与 find_rule 跑在同一次
+     * evaluateString 里，共享同一个子作用域，dt 读 find_rule 的 const 不变。
+     * <p>
+     * 不走这条路的仍在 base scope 求值：init（defineConstants 的 `var MY_RULE`、
+     * evalBestEffort 的插件/bootstrap）、restoreEvalContext 的 `var __hkToken`。
+     */
+    private Scriptable newEvalScope(Context cx) {
+        Scriptable child = cx.newObject(scope);
+        child.setPrototype(scope);
+        child.setParentScope(scope);
+        return child;
+    }
+
+    /** 设置搜索关键词 MY_KEYWORD（#24：putProperty 进 base scope，不再经 evalJs 声明 var）。 */
+    public void setKeyword(String keyword) {
+        synchronized (evalLock) {
+            ensureScope();
+            if (scope == null) return;
+            ScriptableObject.putProperty(scope, "MY_KEYWORD", keyword == null ? "" : keyword);
+        }
+    }
+
     /** M()：跑 preRule / .js: 代码用。剥 "js:" 前缀后求值。 */
     public String evalRule(String js) {
         if (js == null) return "";
         String code = js.trim();
         if (code.startsWith("js:")) code = code.substring(3);
         return evalJs(code, "rule");
+    }
+
+    /**
+     * init 时跑 preRule 专用：直接在 base scope 求值（#24）。
+     * <p>
+     * preRule 只在 init 时跑一次，不会重声明；但它的 `var` 声明（如星辰规则
+     * `var ua=''`）要留在 base scope 上，供后续列表/详情/懒求值读——若经 evalJs
+     * 走子作用域，声明会随子作用域丢弃，后续求值读到它就抛 ReferenceError。
+     * 其余求值入口一律走子作用域（见 {@link #newEvalScope}）。
+     */
+    private String evalJsOnBase(String js, String sourceName) {
+        if (TextUtils.isEmpty(js)) return "";
+        synchronized (evalLock) {
+            ensureScope();
+            if (scope == null) return "";
+            Context cx = enterContext();
+            try {
+                Object result = cx.evaluateString(scope, js, sourceName, 1, null);
+                if (result == null || result instanceof Undefined) return "";
+                return Context.toString(result);
+            } catch (Throwable e) {
+                SpiderDebug.log("HkJsRuntime", "evalJsOnBase failed: %s", e.toString());
+                throw new RuntimeException(e);
+            } finally {
+                Context.exit();
+            }
+        }
     }
 
     /** t2()：把规则 JS 文本 eval 进作用域（列表/搜索求值用）。先剥 "js:" 前缀。 */
@@ -749,7 +812,7 @@ public class HkJsRuntime {
                 ScriptableObject.putProperty(scope, "input", pageUrl == null ? "" : pageUrl);
                 ScriptableObject.putProperty(scope, "MY_POSITION", position);
                 if (!myParams.isEmpty()) ScriptableObject.putProperty(scope, "MY_PARAMS", myParams);
-                Object result = cx.evaluateString(scope, code, "lazy", 1, null);
+                Object result = cx.evaluateString(newEvalScope(cx), code, "lazy", 1, null);
                 if (result == null || result instanceof Undefined) return "";
                 return Context.toString(result);
             } catch (Throwable e) {
@@ -781,7 +844,7 @@ public class HkJsRuntime {
                 ScriptableObject.putProperty(scope, "MY_POSITION", position);
                 ScriptableObject.putProperty(scope, "dryRun", true);
                 if (!myParams.isEmpty()) ScriptableObject.putProperty(scope, "MY_PARAMS", myParams);
-                Object result = cx.evaluateString(scope, code, "lazyDry", 1, null);
+                Object result = cx.evaluateString(newEvalScope(cx), code, "lazyDry", 1, null);
                 if (result == null || result instanceof Undefined) return "";
                 return Context.toString(result);
             } catch (Throwable e) {
@@ -816,7 +879,7 @@ public class HkJsRuntime {
             try {
                 ScriptableObject.putProperty(scope, "input", input == null ? "" : input);
                 if (!myParams.isEmpty()) ScriptableObject.putProperty(scope, "MY_PARAMS", myParams);
-                Object result = cx.evaluateString(scope, code, "lazyRule", 1, null);
+                Object result = cx.evaluateString(newEvalScope(cx), code, "lazyRule", 1, null);
                 if (result == null || result instanceof Undefined) return "";
                 return Context.toString(result);
             } catch (Throwable e) {
@@ -1496,6 +1559,13 @@ public class HkJsRuntime {
             results.clear();
             results.addAll(items);
         }
+        // #24 海报诊断：前 3 条打 title 与 pic——下次真机调试日志直接说出图地址是空
+        // （引擎侧：pd/fromJs 没取到）还是有值（Glide 侧：ImgUtil/图床问题）。
+        for (int i = 0; i < Math.min(3, items.size()); i++) {
+            HkItem it = items.get(i);
+            SpiderDebug.log("HkJsRuntime", "setResult[%d/%d] title=%s pic=%s",
+                    i, items.size(), it.getTitle(), it.getPic());
+        }
     }
 
     public void setResult(List<HkItem> items) {
@@ -1777,11 +1847,11 @@ public class HkJsRuntime {
                     ScriptableObject.putProperty(scope, "input", value);
                     ScriptableObject.putProperty(scope, "MY_INDEX", idx);
                     if (isFunctionSource(code)) {
-                        cx.evaluateString(scope,
+                        cx.evaluateString(newEvalScope(cx),
                                 "(" + code + ")(" + toJsonString(value) + ", " + idx + ");",
                                 "showSelectOptions", 1, null);
                     } else {
-                        cx.evaluateString(scope, code, "showSelectOptions", 1, null);
+                        cx.evaluateString(newEvalScope(cx), code, "showSelectOptions", 1, null);
                     }
                 } catch (Throwable e) {
                     SpiderDebug.log("HkJsRuntime", "showSelectOptions 回放失败: %s", e.toString());
