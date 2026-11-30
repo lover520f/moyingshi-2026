@@ -81,9 +81,10 @@ public class HkItem {
         HkItem item = new HkItem();
         item.title = jsString(obj, "title");
         item.url = jsString(obj, "url");
-        // 规则里图片键可能是 pic 或 pic_url，两者都认。
+        // 规则里图片键可能是 pic、pic_url 或 img，三者都认（星辰等规则用 img）。
         item.pic = jsString(obj, "pic");
         if (item.pic.isEmpty()) item.pic = jsString(obj, "pic_url");
+        if (item.pic.isEmpty()) item.pic = jsString(obj, "img");
         item.desc = jsString(obj, "desc");
         item.colType = jsString(obj, "colType");
         if (item.colType.isEmpty()) item.colType = jsString(obj, "col_type");
