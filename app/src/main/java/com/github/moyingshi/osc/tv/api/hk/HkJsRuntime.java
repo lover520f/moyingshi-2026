@@ -176,8 +176,16 @@ public class HkJsRuntime {
     /** f42.C1：当前文档（l2 取数后准备）。 */
     private volatile Document currentDoc;
     private volatile String currentDocUrl = "";
-    /** 上一次 request 的 HTTP 状态码（getResCode 用）。 */
+    /** 上一次 request 的 HTTP 状态码（历史遗留，未被 JS 取用）。 */
     private volatile int lastResponseCode;
+    /**
+     * #30：上一次取数的正文（getResCode()/getCode() 的源）。原版 getResCode() 取
+     * 上次请求的返回正文（R1/R2 预抓口径），不是状态码；本类之前没接线，规则里
+     * {@code var html = getResCode()} 恒得 null，详情路整条走空（星辰点视频卡
+     * 只弹“小程序未解析出播放地址”）。fetchDocument 与 doRequest 成功时写，
+     * 失败/空址时清 ""。
+     */
+    private volatile String lastResponseText = "";
     /** k22 case 1/2：作用域内临时变量（§4.12：不持久化，仍是每运行时一份）。 */
     private final Map<String, Object> vars = new ConcurrentHashMap<>();
     /**
@@ -572,6 +580,31 @@ public class HkJsRuntime {
                     return null;
                 case "getUrl":
                     return currentUrl;
+                case "getResCode":
+                case "getCode":
+                    // #30：取上次取数的正文（R1/R2 口径）；无取数时回 ""，不回 null。
+                    return lastResponseText == null ? "" : lastResponseText;
+                case "base64Decode": {
+                    // #30：星辰详情懒解析 encrypt=='2' 分支用；之前没接线，调了得 null。
+                    try {
+                        String s = argString(args, 0, "");
+                        if (TextUtils.isEmpty(s)) return "";
+                        byte[] bytes = android.util.Base64.decode(s, android.util.Base64.DEFAULT);
+                        return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                    } catch (Throwable ignored) {
+                        return "";
+                    }
+                }
+                case "base64Encode": {
+                    try {
+                        String s = argString(args, 0, "");
+                        if (s == null) return "";
+                        byte[] bytes = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        return android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP);
+                    } catch (Throwable ignored) {
+                        return "";
+                    }
+                }
                 case "__hkStoreGet":
                     // §4.12：跨作用域取对象；key 不存在回 null（不回默认值参数，APK 的
                     // i0 map 语义就是查无则 null；hikerPop 的 __hpInvokeJs 查无时自行处理）。
@@ -896,6 +929,7 @@ public class HkJsRuntime {
             if (TextUtils.isEmpty(url) || url.startsWith("hiker://empty")) {
                 currentDoc = Jsoup.parse("", url == null ? "" : url);
                 currentDocUrl = currentUrl;
+                lastResponseText = "";
                 return "";
             }
             if (url.startsWith("http://") || url.startsWith("https://")) {
@@ -903,11 +937,13 @@ public class HkJsRuntime {
                     String html = HkHttp.get(url, rule == null ? null : rule.userAgent());
                     currentDoc = Jsoup.parse(html == null ? "" : html, url);
                     currentDocUrl = url;
-                    return html == null ? "" : html;
+                    lastResponseText = html == null ? "" : html;
+                    return lastResponseText;
                 } catch (Throwable e) {
                     SpiderDebug.log("HkJsRuntime", "l2 fetch failed %s: %s", url, e.toString());
                     currentDoc = Jsoup.parse("", url);
                     currentDocUrl = url;
+                    lastResponseText = "";
                     return "";
                 }
             }
@@ -1016,14 +1052,20 @@ public class HkJsRuntime {
             okhttp3.Response response = c.newCall(builder.build()).execute();
             try {
                 lastResponseCode = response.code();
-                if (!response.isSuccessful()) return "";
+                if (!response.isSuccessful()) {
+                    lastResponseText = "";
+                    return "";
+                }
                 okhttp3.ResponseBody responseBody = response.body();
-                return responseBody == null ? "" : responseBody.string();
+                String text = responseBody == null ? "" : responseBody.string();
+                lastResponseText = text;
+                return text;
             } finally {
                 response.close();
             }
         } catch (Throwable e) {
             SpiderDebug.log("HkJsRuntime", "request %s failed: %s", url, e.toString());
+            lastResponseText = "";
             return "";
         }
     }
