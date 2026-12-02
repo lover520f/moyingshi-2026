@@ -1359,6 +1359,10 @@ public class PlayerManager implements ParseCallback {
         return playerType == PlayerSetting.EXO;
     }
 
+    public boolean isVlc() {
+        return playerType == PlayerSetting.VLC;
+    }
+
     public boolean requiresTextureRenderForLut() {
         return isExo()
                 && LutSetting.isEnabled()
