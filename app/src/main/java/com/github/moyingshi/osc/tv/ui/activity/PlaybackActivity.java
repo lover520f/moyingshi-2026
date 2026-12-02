@@ -842,7 +842,11 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         if (mService == null) return;
         View surface = getExoView().getVideoSurfaceView();
         if (!(surface instanceof SurfaceView surfaceView)) return;
-        if (!PlaybackPerformanceSetting.isSurfaceFixedSizeEnabled() || getRender() != PlayerSetting.RENDER_SURFACE || player().isNativePlayer()) {
+        // VLC 铺满修复：守卫只放开 VLC（mpv/ijk 不用固定尺寸也能铺满，EXO 本来就走
+        // 这条路）。libVLC 按原生尺寸 1:1 画进 buffer，固定尺寸 buffer（视频尺寸）
+        // 正合它：合成器再把 buffer 缩放到 view 上，与 EXO 同一机制。
+        boolean vlc = player().isVlc();
+        if (!PlaybackPerformanceSetting.isSurfaceFixedSizeEnabled() || getRender() != PlayerSetting.RENDER_SURFACE || (player().isNativePlayer() && !vlc)) {
             surfaceDiagnostics.resize("layout", -1, -1);
             surfaceView.getHolder().setSizeFromLayout();
             logSurfaceState("syncVideoSurfaceSize layout size=" + (size == null ? "null" : size.width + "x" + size.height));
@@ -850,7 +854,16 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         }
         int width = size != null && size.width > 0 ? size.width : player().getVideoWidth();
         int height = size != null && size.height > 0 ? size.height : player().getVideoHeight();
-        if (width <= 0 || height <= 0) return;
+        if (width <= 0 || height <= 0) {
+            // VLC：尺寸未知时显式复位，防止上一集 EXO 的固定尺寸残留到新片上。
+            // EXO 保持原样直接返回（尺寸到得快，没必要多一次 surface 重建）。
+            if (vlc) {
+                surfaceDiagnostics.resize("layout", -1, -1);
+                surfaceView.getHolder().setSizeFromLayout();
+                logSurfaceState("syncVideoSurfaceSize layout size=unknown");
+            }
+            return;
+        }
         ExoUtil.EnhancedVideoProfile profile = ExoUtil.getEnhancedVideoProfile();
         float scale = Math.min((float) profile.width() / width, (float) profile.height() / height);
         if (scale < 1f) {
@@ -886,7 +899,6 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         Log.d(SIZE_TAG, message);
         if (SpiderDebug.isEnabled()) SpiderDebug.log("surface-size", "%s", message);
     }
-
 
     @SuppressWarnings("deprecation")
     private int displayRotation() {
