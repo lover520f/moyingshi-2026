@@ -30,6 +30,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
 import androidx.media3.mpvplayer.MpvPlayer;
 import androidx.media3.mpvplayer.MpvDiscMenuPolicy;
+import androidx.media3.vlcplayer.VlcPlayer;
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm;
 import androidx.media3.session.MediaController;
 import androidx.media3.session.SessionToken;
@@ -515,6 +516,19 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         View surface = view.getVideoSurfaceView();
         if (surface != null) surface.requestLayout();
         logSurfaceState("applyResizeMode after mode=" + resizeMode + " effective=" + effectiveResizeMode + " aspect=" + contentAspectRatio);
+        // VLC：surface 尺寸变了但 libVLC 的画面落点不跟着变（诊断版实测：surface 已满，
+        // 画面仍约 67% 宽），布局完成后再对当前尺寸重绑一次。尺寸没变时内部直接返回；
+        // surfaceChanged 正常触发时那边已经重绑过，这里只兜底 surfaceChanged 没触发的
+        // 路径（例如退出全屏）。只对 VLC，不动其它内核。
+        if (surface != null) {
+            surface.post(() -> {
+                if (isFinishing() || isDestroyed() || mService == null) return;
+                PlayerManager manager = player();
+                if (manager == null) return;
+                Player active = manager.getPlayer();
+                if (active instanceof VlcPlayer vlc) vlc.rebindVideoOutputForResize();
+            });
+        }
     }
 
     private boolean isResizeModeApplied(int resizeMode, int effectiveResizeMode,
@@ -828,7 +842,11 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         if (mService == null) return;
         View surface = getExoView().getVideoSurfaceView();
         if (!(surface instanceof SurfaceView surfaceView)) return;
-        if (!PlaybackPerformanceSetting.isSurfaceFixedSizeEnabled() || getRender() != PlayerSetting.RENDER_SURFACE || player().isNativePlayer()) {
+        // VLC 铺满修复：守卫只放开 VLC（mpv/ijk 不用固定尺寸也能铺满，EXO 本来就走
+        // 这条路）。libVLC 按原生尺寸 1:1 画进 buffer，固定尺寸 buffer（视频尺寸）
+        // 正合它：合成器再把 buffer 缩放到 view 上，与 EXO 同一机制。
+        boolean vlc = player().isVlc();
+        if (!PlaybackPerformanceSetting.isSurfaceFixedSizeEnabled() || getRender() != PlayerSetting.RENDER_SURFACE || (player().isNativePlayer() && !vlc)) {
             surfaceDiagnostics.resize("layout", -1, -1);
             surfaceView.getHolder().setSizeFromLayout();
             logSurfaceState("syncVideoSurfaceSize layout size=" + (size == null ? "null" : size.width + "x" + size.height));
@@ -836,7 +854,16 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         }
         int width = size != null && size.width > 0 ? size.width : player().getVideoWidth();
         int height = size != null && size.height > 0 ? size.height : player().getVideoHeight();
-        if (width <= 0 || height <= 0) return;
+        if (width <= 0 || height <= 0) {
+            // VLC：尺寸未知时显式复位，防止上一集 EXO 的固定尺寸残留到新片上。
+            // EXO 保持原样直接返回（尺寸到得快，没必要多一次 surface 重建）。
+            if (vlc) {
+                surfaceDiagnostics.resize("layout", -1, -1);
+                surfaceView.getHolder().setSizeFromLayout();
+                logSurfaceState("syncVideoSurfaceSize layout size=unknown");
+            }
+            return;
+        }
         ExoUtil.EnhancedVideoProfile profile = ExoUtil.getEnhancedVideoProfile();
         float scale = Math.min((float) profile.width() / width, (float) profile.height() / height);
         if (scale < 1f) {
@@ -872,7 +899,6 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         Log.d(SIZE_TAG, message);
         if (SpiderDebug.isEnabled()) SpiderDebug.log("surface-size", "%s", message);
     }
-
 
     @SuppressWarnings("deprecation")
     private int displayRotation() {
