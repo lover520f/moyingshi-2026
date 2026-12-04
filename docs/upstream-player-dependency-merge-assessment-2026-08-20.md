@@ -2,7 +2,13 @@
 
 审计日期：2026-08-20（Asia/Shanghai）
 
+- 2026-12-02 来源移动端音频小窗记录：[手机音频小窗](MOBILE-AUDIO-MINI-player.md)；当前分支整合/验证见 C132，来源设备结论不代表本地验收。
+
 文档状态：进行中。本文按检查点持续落盘；未标记“已完成逐提交审阅”的仓库，不应据此直接升级依赖。
+
+- 2026-12-02 移动端音频交互适配。[手机音频小窗](MOBILE-AUDIO-MINI-player.md)
+
+- 2026-09-18 `AV-DIAG-01` [14.18 单视频轨无效重选与重复能力日志优化](AV-DIAG-01-playback-diagnostics.md#1418-单视频轨无效重选与重复能力日志优化2026-09-18)：两项优化已实现，32项定向用例通过；日志35的18次实际查询回放将候选事件从222条减至56条。TV32快速Release在3分12秒内打包成功，APK/ZIP/签名证据及SHA-256见唯一文档；未安装、实际电视掉帧收益待在线日志对照。guard `AV-DIAG-01-EXO-RESELECT`，基线 `4818057cd64c2c62c94e7208d9121719b4d11fe0`，保护104个 `app/.cxx/` 文件；仅App Java和定向测试，native保持；本单元原子提交/tag收尾。
 
 当前恢复入口：以“稳定任务 ID 与唯一文档索引”及各任务文档顶部状态为准。完整逐提交审计已完成至检查点 43；`E1`、`E2-2`、`E-SP1`、`E2-1`、`E3-1a`、`E7-1`、`E7-2 + C3`、`E-SP3`、`E9-3`、`P1`、`P2-1`、`P2-5`、`P2-2`、`P3`、`P4-1` 和 `C0-M` 已完成验证，`E-SP2` 候选已接入但仍待实机性能/seek 验收。C0-M 已在 `9b7cf9cfbbeac00b0e5a342d4c6071c2c2d7a223` 把 MPV FFmpeg 从 `04482c8d13ac27b2a9fe93f5d388929eef8af5f4` 切换到 Exo 已验证的 `177f090e0503b7e013922ca903bde14b1c375f18`；`C2` 默认暂缓。
 - 当前分支：`dev2`。
@@ -64,6 +70,9 @@
 | 38 | `P9-MPV-BLURAY-MENU` | MPV/native/App | HDMV Blu-ray 菜单画面、按钮高亮、方向/确认/返回/Popup、菜单跳转与 still frame；BD-J 无提示回退现状 | 2026-09-11父菜单未命中修复已实现，定向验证及构建通过，用户测试确认并要求tag | [P9-MPV-BLURAY-MENU.md](P9-MPV-BLURAY-MENU.md) |
 
 | 上游同步 | `C123` | common / 上游同步 | 完整合并 `webhtv/webhtv:Silent1566@fbe5fe91db9ba41fd380929ebc039a699dba463b` 至 `dev1`，保留本地播放/字幕/爬虫保护 | 已实现、验证与两轴复审闭合：15提交、29上游路径、7文件36冲突；双端Java/mobile测试Java通过，18类186测试0失败/错误/跳过；服务实例与无Call重试回归红绿闭合。原子合并提交由 `Task-Guard: C123` 定位、恢复标签为 `recovery/C123/`；仅本地，不推送。SDK27测试路径不代表SDK28或真机渲染，旧清理模块诊断缺陷经用户选择不扩范围 | [C123-upstream-sync-silent1566.md](C123-upstream-sync-silent1566.md) |
+| 上游同步 | `C129` | common / VOD + Exo + MPV + Python | 将 Silent1566 的 VOD 请求归属、剧集队列及 Exo/MPV 下一集预载增量同步到 dev2（52 commits、78 paths） | 已完成合并/两轮修正复审与Lead验收：52提交、19冲突清零；197项Java定向+59项Python通过，双端ARM64 Java编译通过；本地四文件已hash归档。待guard原子提交/tag，不推送 | [C129-upstream-sync-silent1566-vod-queue.md](C129-upstream-sync-silent1566-vod-queue.md) |
+| 上游同步 | `C132` | common / Mobile 音频小窗 | 合并 Silent1566 两提交至 dev2，保留既有 AudioActivity 小窗 | Lead验收完成：18audio全过、双端Java编译；39邻接中3旧源码断言基线同失败，0新增；两项所有权/通知RED/GREEN闭合，待C132 guard本地merge/tag，不推送 | [C132-upstream-sync-silent1566-audio-mini.md](C132-upstream-sync-silent1566-audio-mini.md) |
+| beta 同步 | `C133` | MPV/App 与分支集成 | dev2 合入 beta 的 gpu-next Surface 恢复修复，完整保留 C132 手机音频小窗 | 零冲突、两路复审完成；双端Java与104项定向全过；仅更正MPV旧注释，待guard原子提交/tag、推送和中文PR | [C133-beta-merge-dev2-20261202.md](C133-beta-merge-dev2-20261202.md) |
 
 新增产品需求（不改变既有上游提交的实施顺序）：
 
@@ -5162,3 +5171,42 @@ C3 的触发来源主要是 media `990abc2368fd74779f525ee345734470659f3d53`（`
 - 独立两轴run1发现2项必修；同执行者run2补原service/manager实例校验、无Call同trace恢复与取消状态；8条业务反例先红后绿。最终双端生产Java及mobile unit Java成功，同19过滤实际18类186项测试0失败/错误/跳过，两轴run2最终增量新增必修0。最终source tree `0faa7a140468d0b0e3bb0994cd25cd1400a64719`；mobile SHA256 `824072dd842ed55d3b4635321a3226fbc05cde2bf3ed6847b129c31c172bdd96` 与实际XML一致。
 - 风险处置：旧SpiderCleanup diagnostic自身异常经用户明确不扩范围；SDK28 ImageDecoder资源布局通道0×0为测试环境未解边界，SDK27仍真实Activity/PlayerView，未改生产PNG/依赖/native。未做真机Exo/MPV、真实Python/QuickJS生命周期、SDK28图像、完整mobile UI或APK安装，不以单测冒称设备验收。
 - 下一步：本地C123原子双父合并提交和recovery/C123标签交付，由Task-Guard记录定位；不push、不发布。回滚对本次合并提交使用git revert -m 1，禁止reset --hard。
+
+- 生产补丁 `third_party/patches/mpv-discnav.patch` 已替换为相对 `p9-local` 的最终 HDMV 适配版本；未引入 BD-J JVM/ARGB overlay。
+- App 与脚本接线已完成，Java 编译、脚本语法、Task Guard check 和完整 MPV patch apply-chain 已通过。
+- native 构建阻塞于当前环境缺少 `libplacebo`、Android NDK/clang；双 ABI ELF/资产和设备验收保持未执行。
+- 详见 [P9-MPV-BLURAY-MENU.md](P9-MPV-BLURAY-MENU.md) 的 Checkpoint 2；唯一下一步为具备依赖后做一次 native 构建/资产校验。
+- E-SP8：[短剧 Exo 队列无重启过渡](E-SP8-exo-short-drama-queue.md)，基于 bdec36b38fc05f9ae4c6189979790eab4a4d2ce3 的独立 App 接入；保守复用参考下游 2b22c5240d52a8c2054299326f44fee6743ab26f / 2bc1244a09ca5d0bd9992a4c5e617346827fe8a9，不升级依赖，验收未完成。
+
+- P12：[MPV 下一集有界队列](P12-mpv-episode-queue.md)，基于现有 MPV pin cca559b41ceb0bb7731cf6ef2e1f33276cd30c42 的 Lua 与已防守传输，不升级依赖；5558 Android 同实例、先行实际媒体请求及真实 LOADED 一次通过。
+
+## 检查点 68：2026-12-01 C129 Silent1566 VOD/Exo/MPV 队列同步到 dev2
+
+- 唯一任务记录：[C129-upstream-sync-silent1566-vod-queue.md](C129-upstream-sync-silent1566-vod-queue.md)。基线 c2acd4c9867d712f47cf6b83cd5dd343e267eeff，目标 842beb951a4b4d0aeee1d24833eb34dff8971e7a，共同祖先 1da5e48154e5e8dd19d73d4939cd9268dda7a7e5；上游真实增量52提交、78路径。用户指定上游优先，旧四文件已校验归档；真实merge19冲突已清，SPEC/INFRA三项回退经run2红绿修正并复审通过；197Java定向、59Python与双端ARM64 Java通过，最终75source hash稳定，待guard提交/tag，不推送。
+- 原上游2026-08-20索引新增的E-SP8/P12引用一并保留，但其当时状态不视为本地已验收：
+> E-SP8：[短剧 Exo 队列无重启过渡](E-SP8-exo-short-drama-queue.md)，基于 bdec36b38fc05f9ae4c6189979790eab4a4d2ce3 的独立 App 接入；保守复用参考下游 2b22c5240d52a8c2054299326f44fee6743ab26f / 2bc1244a09ca5d0bd9992a4c5e617346827fe8a9，不升级依赖，验收未完成。
+>
+> P12：[MPV 下一集有界队列](P12-mpv-episode-queue.md)，基于现有 MPV pin cca559b41ceb0bb7731cf6ef2e1f33276cd30c42 的 Lua 与已防守传输，不升级依赖；5558 Android 同实例、先行实际媒体请求及真实 LOADED 一次通过。
+
+## 检查点 69 · 2026-12-02 C130 同步 Silent1566 的 Exo 字幕接管和片尾修复
+
+- 任务记录 [C130-upstream-sync-silent1566-exo-subtitle-tail.md](C130-upstream-sync-silent1566-exo-subtitle-tail.md)。dev2 基线 8301dcf1ac3a29f0fd557ed2045eea0e19928184，共同祖先 842beb951a4b4d0aeee1d24833eb34dff8971e7a，目标 3de1258fcbe55e7a5531884cfa77d6e80a022d62，完整 8 提交台账及验收和回滚见任务记录。 最终4冲突解决、93宿主+14设备定向通过、Media3重包/锁/sidecar匹配；恢复用例仅适配本地真实retry合同，生产保护不回退。Lead验收完毕，交付由Task-Guard C130-upstream-sync-silent1566-20261202的本地merge及recovery tag定位。
+
+## 检查点 70：2026-12-02 C131 dev2合并最新beta并准备中文PR
+
+- 任务：[C131-beta-merge-dev2-20261202.md](C131-beta-merge-dev2-20261202.md)。目标beta 3a4949852da22e736d32b5c212c6d2bacf431eac，基线dev2 d13758bbe5ce8e0c8e47c5fbfb90ffbbc2d33f5c，共同祖先c2acd4c9867d712f47cf6b83cd5dd343e267eeff；77提交/164路径，保留C129/C130。授权push dev2和recovery标签、中文PR到beta，不直接mergePR。
+- Recovery anchor 已更新。两路审查和双端编译通过，481 项 Android 定向测试、19 项 Python 测试及 UI 令牌检查通过。合并提交与恢复标签由任务守卫 C131-beta-merge-dev2-20261202 创建，可用 `git revert -m 1 <本次合并提交>` 回滚。
+
+
+## 检查点 71：2026-12-02 C132 Silent1566手机音频小窗同步
+
+- 唯一任务[C132-upstream-sync-silent1566-audio-mini.md](C132-upstream-sync-silent1566-audio-mini.md)：dev2基线4c96fbe4ce25e8197be6f772e0e1295318e7de2d，共同祖先3de1258fcbe55e7a5531884cfa77d6e80a022d62，目标f50734b37cfc749c61344d695d1b97c7726d7412；完整2条commit 7374a42fc8f0257743d9a3b2778a36ef89efb592 / f50734b37cfc749c61344d695d1b97c7726d7412全纳入。4冲突解决，新类/资源命名隔离，旧main音频四文件保持。
+- 两项所有权/通知旧id修复真实RED/GREEN闭合，18音频测试全过、双端Java编译成功，39邻接36过/3条旧源码断言基线同失败；严格UI扫描5旧未改路径告警、38对比度无失败；新增native View两方向After已Lead目视，无可靠Before且旧UI未变。
+- 当前本地验收完成，commit/tag由Task-Guard C132-upstream-sync-silent1566-audio-mini-20261202定位；不推送、不宣称系统通知/完整异步/真机连续播放/性能验证；回滚git revert -m 1。
+
+
+## 检查点72：2026-12-02 C133 dev2同步beta并交付中文PR
+
+- 唯一记录[C133-beta-merge-dev2-20261202.md](C133-beta-merge-dev2-20261202.md)：基线f3cf360b16c49b7457ffabe965fe6de33bd2d03d，beta目标3651d89b639cfefdf25bd54a9b381f55a4761521，共同祖先4c96fbe4ce25e8197be6f772e0e1295318e7de2d。完整3提交74d7903117725f42114d6817212be13e4e976bd6、3ad7586f240b4c2b999ac79e81768dbbaf8f218d、3651d89b639cfefdf25bd54a9b381f55a4761521纳入；4路径原有执行逻辑保持，C132十四非索引路径完整保留，零冲突。
+- 两轴run1/3均无实质缺陷；一项旧注释已限定更正。15类104项定向测试全过（MPV86+音频18），双端ARM64 Debug Java编译通过；仅宿主验收，不声称Android13+ Vulkan息屏实机已验证。
+- 用户授权push dev2及recovery tag、创建Silent1566/webhtv中文PR到beta，不直接merge PR；合并提交/tag由Task-Guard C133-beta-merge-dev2-20261202定位；回滚git revert -m 1。
