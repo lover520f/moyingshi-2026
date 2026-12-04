@@ -22,6 +22,7 @@ import com.github.moyingshi.osc.tv.server.proxy.MultiThreadProxy;
 import com.github.moyingshi.osc.tv.cache.CacheScheduler;
 import com.github.moyingshi.osc.tv.diagnostics.StartupTrace;
 import com.github.moyingshi.osc.tv.playback.PlaybackRemoteSyncer;
+import com.github.moyingshi.osc.tv.playback.vod.isolation.VodResolveService;
 import com.github.moyingshi.osc.tv.player.MediaBadgeCatalog;
 import com.github.moyingshi.osc.tv.player.PlaybackMemoryMonitor;
 import com.github.moyingshi.osc.tv.player.PlaybackSystemConditionMonitor;
@@ -135,7 +136,8 @@ public class App extends Application implements Application.ActivityLifecycleCal
         if (com.github.moyingshi.osc.tv.playback.origin.OriginSessionBootstrap.identify(base)) return;
         boolean errorProcess = CrashReport.isErrorProcess(base);
         crashPageProcess = errorProcess;
-        lightweightProcess = errorProcess || PlaybackRecoveryMonitor.isRecoveryProcess(base);
+        lightweightProcess = errorProcess || PlaybackRecoveryMonitor.isRecoveryProcess(base)
+                || VodResolveService.isWorkerProcess(base);
         if (lightweightProcess) {
             if (errorProcess) Init.set(base);
             return;
