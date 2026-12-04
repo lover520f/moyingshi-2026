@@ -101,7 +101,10 @@ public class HkJsRuntime {
                     + "sharePaste showLoading showSelectOptions sleep startProxyServer startQRScanPage syncExecute "
                     + "toCorrectJSONString toast unRegisterTask updateItem writeFile writeHexFile xlog xpa xpath xpathArray";
 
-    /** 真实接线的核心 API（列表求值路径 + 种子规则实际调用到的）。其余只记日志 stub。 */
+    /** 真实接线的核心 API（列表求值路径 + 种子规则实际调用到的）。其余只记日志 stub。
+     * #32：dispatch 里有 case 的 API 必须都在此集合——registerApis 先查 CORE，不在就直接 return null、
+     * 根本不进 dispatch。#30/#31 只加了 dispatch case 没加这里，getResCode 等 8 个全是死代码，
+     * 点视频卡恒得 null、恒 toast“小程序未解析出播放地址”。此后凡 dispatch 新增 case，必须同步进此集合。 */
     private static final Set<String> CORE_APIS = new HashSet<>(Arrays.asList(
             "request", "fetch", "fetchCache",
             "parseDom", "parseDomForArray", "parseDomForHtml",
@@ -115,6 +118,8 @@ public class HkJsRuntime {
             "refresh", "refreshPage",
             "fileExist", "md5", "joinUrl", "buildUrl",
             "sleep", "getPageTitle", "setTitle", "getUrl",
+            "getResCode", "getCode", "base64Decode", "base64Encode",
+            "fetchCodeByWebView", "executeWebRule", "openAppIntent", "publishRule",
             "showSelectOptions", "__hkStoreGet", "__hkStoreSet"));
 
     /**
