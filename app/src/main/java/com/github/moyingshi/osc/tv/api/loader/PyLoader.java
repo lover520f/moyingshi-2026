@@ -4,6 +4,7 @@ import android.text.TextUtils;
 
 import com.github.moyingshi.osc.tv.App;
 import com.github.moyingshi.osc.tv.chaquo.Loader;
+import com.github.moyingshi.osc.tv.setting.PreloadSetting;
 import com.github.catvod.crawler.Spider;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.crawler.SpiderNull;
@@ -108,8 +109,14 @@ public class PyLoader {
         }
     }
 
+    byte[] verifiedPreloadScript(String key, String api) {
+        Spider active = spiders.get(BaseLoader.slot("", key));
+        if (!(active instanceof com.github.moyingshi.osc.tv.chaquo.Spider python)) return null;
+        return loader.verifiedPreloadScript(python, api);
+    }
+
     private Spider createSpider(String key, String api, String ext) {
-        return SpiderInit.create(() -> loader.spider(api), spider -> {
+        return SpiderInit.create(() -> loader.spider(api, PreloadSetting.isNextEpisodePreload()), spider -> {
             spider.siteKey = key;
             spider.init(App.get(), normalizeExt(ext));
         }, e -> {

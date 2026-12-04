@@ -172,6 +172,14 @@ public class BaseLoader {
      * spider，直到下一次 VodConfig.clear()。桥接路径因此按 (命名空间, siteKey) 建键，
      * 激活配置路径（空命名空间）的键保持原样。
      */
+    public boolean supportsPythonPreload(Site site) {
+        return site.getType() == 3 && isPy(site.getApi());
+    }
+
+    public byte[] verifiedPreloadScript(Site site) {
+        return supportsPythonPreload(site) ? pyLoader.verifiedPreloadScript(site.getKey(), site.getApi()) : null;
+    }
+
     public Spider getSpider(String namespace, String key, String api, String ext, String jar) {
         String slot = slot(namespace, key);
         // 猫源站点 type 也是 3，但 api 指向本机 bundle 的 HTTP 路由，得走协议适配而非本地引擎
