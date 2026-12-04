@@ -19,12 +19,12 @@ public class LegacyPushEntryTest {
         assertNotSame(legacy.getParentNode(),start.getParentNode());assertEquals("false",legacy.getAttribute("android:enabled"));
     }
     @Test public void secureBranchesRemainExplicitAndLegacyDoesNotUseBackupExporter() throws Exception {
-        String apk=Files.readString(root().resolve("app/src/mobile/java/com/fongmi/android/tv/ui/dialog/ApkPushDialog.java"));
+        String apk=Files.readString(root().resolve("app/src/mobile/java/com/github/moyingshi/osc/tv/ui/dialog/ApkPushDialog.java"));
         assertTrue(apk.indexOf("LegacyPushConfirmDialog.chooseApk") >= 0);
         assertTrue(apk.indexOf("LegacyPushConfirmDialog.chooseApk") < apk.indexOf("private void prepare("));
         assertTrue(apk.contains("LanRemotePairDialog.withPairing"));assertTrue(apk.contains("LanClient.newCall(client"));
         assertTrue(apk.contains("if (legacyOperation != null) legacyOperation.cancel()"));
-        String config=Files.readString(root().resolve("app/src/main/java/com/fongmi/android/tv/ui/dialog/OneKeySyncDialog.java"));
+        String config=Files.readString(root().resolve("app/src/main/java/com/github/moyingshi/osc/tv/ui/dialog/OneKeySyncDialog.java"));
         String branch=config.substring(config.indexOf("private void sendLegacyConfig()"),config.indexOf("private void startSync()"));
         assertTrue(branch.indexOf("LegacyPushConfirmDialog.confirmConfig") >= 0);
         assertTrue(branch.indexOf("LegacyPushConfirmDialog.confirmConfig") < branch.indexOf("AppDatabase.get().getConfigDao().findAll()"));
