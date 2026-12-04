@@ -11,6 +11,10 @@ import com.github.moyingshi.osc.tv.api.config.VodConfig;
 import com.github.moyingshi.osc.tv.bean.Result;
 import com.github.moyingshi.osc.tv.bean.Site;
 import com.github.moyingshi.osc.tv.exception.ExtractException;
+import com.github.moyingshi.osc.tv.playback.PlaybackResult;
+import com.github.moyingshi.osc.tv.playback.vod.VodPlayRequest;
+import com.github.moyingshi.osc.tv.playback.vod.VodPlaybackController;
+import com.github.moyingshi.osc.tv.playback.vod.VodEpisodeQueue;
 import com.github.moyingshi.osc.tv.player.karaoke.KaraokeResult;
 import com.github.moyingshi.osc.tv.setting.Setting;
 import com.github.moyingshi.osc.tv.setting.SiteBlockSetting;
@@ -50,6 +54,7 @@ public class SiteViewModel extends ViewModel {
     private final Map<TaskType, AtomicInteger> taskIds;
     private final List<Future<?>> searchFuture;
     private final ListeningExecutorService playerExecutor;
+    private final VodPlaybackController playback = new VodPlaybackController();
     private final ListeningExecutorService isolatedPlayerExecutor;
     private final AtomicInteger searchEpoch;
     private final Object searchLock;
@@ -130,8 +135,9 @@ public class SiteViewModel extends ViewModel {
     public SiteViewModel init() {
         search.setValue(null);
         searchProgress.setValue(null);
+        cancelDetailContent();
         result.setValue(null);
-        player.setValue(null);
+        cancelPlayerContent();
         action.setValue(null);
         return this;
     }
@@ -153,11 +159,48 @@ public class SiteViewModel extends ViewModel {
     }
 
     public void detailContent(String key, String id, boolean refresh) {
-        execute(TaskType.RESULT, result, () -> SiteApi.detailContent(key, id, refresh));
+        execute(TaskType.RESULT, result, () -> SiteApi.detailContent(key, id, refresh), null, null, true);
+    }
+
+    public void cancelDetailContent() {
+        Objects.requireNonNull(taskIds.get(TaskType.RESULT)).incrementAndGet();
+        ListenableFuture<?> future = futures.remove(TaskType.RESULT);
+        if (future != null) future.cancel(true);
     }
 
     public void playerContent(String key, String flag, String id) {
-        execute(TaskType.PLAYER, player, () -> SiteApi.playerContent(key, flag, id));
+        playerContent(key, flag, id, null);
+    }
+
+    public void playerContent(String key, String flag, String id, SiteApi.PreparedVodPlayer prepared) {
+        VodPlayRequest request = VodPlayRequest.create(key, flag, id);
+        playback.requestPlayer(request);
+        cancelPlayerFuture();
+        player.setValue(null);
+        FluentFuture<Result> future;
+        try {
+            future = FluentFuture.from(playerExecutor.submit(
+                            () -> SiteApi.playerContent(request.getKey(), request.getFlag(), request.getId(),
+                                    com.github.moyingshi.osc.tv.setting.PlayerSetting.getActivePlayer(), prepared)))
+                    .withTimeout(Constant.TIMEOUT_VOD, TimeUnit.MILLISECONDS, Task.scheduler());
+        } catch (RejectedExecutionException e) {
+            // 与 onCleared() 的竞态窗口：执行器已终止，本次请求作废即可。
+            playback.invalidate();
+            return;
+        }
+        futures.put(TaskType.PLAYER, future);
+        future.addCallback(Task.callback(
+                result -> publishPlayer(new PlaybackResult<>(request, result)),
+                error -> {
+                    if (error instanceof CancellationException) return;
+                    Result failure = error instanceof ExtractException ? Result.error(error.getMessage()) : Result.empty();
+                    App.post(() -> {
+                        if (playback.applyPlayback(new PlaybackResult<>(request, failure), player::setValue)) {
+                            error.printStackTrace();
+                        }
+                    });
+                }
+        ), MoreExecutors.directExecutor());
     }
 
     /** 按指定内核取播放地址：取址要按内核区分线路，所以内核必须显式传入而不是读全局默认。 */
@@ -168,12 +211,34 @@ public class SiteViewModel extends ViewModel {
     /**
      * 换条目时使旧取流请求失效；LiveData 消费方只接受下一次请求或空值。
      */
+    public void adoptVodPlaylistResult(Result result, VodEpisodeQueue.SourceHandoff handoff) {
+        if (handoff == null) return;
+        playback.invalidate();
+        cancelPlayerFuture();
+        try {
+            futures.put(TaskType.PLAYER, playerExecutor.submit(() -> SiteApi.commitExoPlaylistSource(handoff)));
+        } catch (RejectedExecutionException cleared) {
+            // ViewModel 已清理：播放页随即销毁，提交无意义。
+        }
+        player.setValue(result);
+    }
+
     public void cancelPlayerContent() {
+        playback.invalidate();
         taskIds.get(TaskType.PLAYER).incrementAndGet();
         ListenableFuture<?> future = futures.get(TaskType.PLAYER);
         if (future != null) future.cancel(true);
         player.setValue(null);
         futures.remove(TaskType.PLAYER);
+    }
+
+    private void cancelPlayerFuture() {
+        ListenableFuture<?> future = futures.remove(TaskType.PLAYER);
+        if (future != null) future.cancel(true);
+    }
+
+    private void publishPlayer(PlaybackResult<VodPlayRequest> result) {
+        App.post(() -> playback.applyPlayback(result, player::setValue));
     }
 
     /**
@@ -319,6 +384,10 @@ public class SiteViewModel extends ViewModel {
     }
 
     private void execute(TaskType type, MutableLiveData<Result> liveData, Callable<Result> callable, Consumer<Result> onSuccess, Consumer<Throwable> onError) {
+        execute(type, liveData, callable, onSuccess, onError, false);
+    }
+
+    private void execute(TaskType type, MutableLiveData<Result> liveData, Callable<Result> callable, Consumer<Result> onSuccess, Consumer<Throwable> onError, boolean guardDelivery) {
         if (cleared) return;
         AtomicInteger taskId = Objects.requireNonNull(taskIds.get(type));
         int currentId = taskId.incrementAndGet();
@@ -343,7 +412,7 @@ public class SiteViewModel extends ViewModel {
                     });
                     else {
                         if (onSuccess != null) onSuccess.accept(result);
-                        liveData.postValue(result);
+                        publishResult(liveData, result, taskId, currentId, guardDelivery);
                     }
                 },
                 error -> {
@@ -357,11 +426,22 @@ public class SiteViewModel extends ViewModel {
                     });
                     else {
                         if (onError != null) onError.accept(error);
-                        liveData.postValue(failure);
+                        publishResult(liveData, failure, taskId, currentId, guardDelivery);
                     }
                     error.printStackTrace();
                 }
         ), MoreExecutors.directExecutor());
+    }
+
+    private void publishResult(MutableLiveData<Result> liveData, Result result, AtomicInteger taskId,
+                               int currentId, boolean guardDelivery) {
+        if (!guardDelivery) {
+            liveData.postValue(result);
+            return;
+        }
+        App.post(() -> {
+            if (taskId.get() == currentId) liveData.setValue(result);
+        });
     }
 
     public int stopSearch() {
