@@ -97,12 +97,12 @@ public class HkJsRuntime {
                     + "registerTask removeWebProxyRule request require requireDownload rsaDecrypt rsaEncrypt saveFile "
                     + "saveImage searchContains setError setHomeResult setInterval setItem setJkSort setLastChapterResult "
                     + "setLastChapterRule setPageParams setPagePicUrl setPageReverse setPageTitle setPreResult "
-                    + "setPublicItem setResult setSearchMode setSearchResult setStrResult setTimeout shareDirectory "
+                    + "setPublicItem setResult setSearchMode setSearchResult setStrResult setTimeout setTitle shareDirectory "
                     + "sharePaste showLoading showSelectOptions sleep startProxyServer startQRScanPage syncExecute "
                     + "toCorrectJSONString toast unRegisterTask updateItem writeFile writeHexFile xlog xpa xpath xpathArray";
 
     /** 真实接线的核心 API（列表求值路径 + 种子规则实际调用到的）。其余只记日志 stub。
-     * #32：dispatch 里有 case 的 API 必须都在此集合——registerApis 先查 CORE，不在就直接 return null、
+     * #34：dispatch 里有 case 的 API 必须都在此集合——registerApis 先查 CORE，不在就直接 return null、
      * 根本不进 dispatch。#30/#31 只加了 dispatch case 没加这里，getResCode 等 8 个全是死代码，
      * 点视频卡恒得 null、恒 toast“小程序未解析出播放地址”。此后凡 dispatch 新增 case，必须同步进此集合。 */
     private static final Set<String> CORE_APIS = new HashSet<>(Arrays.asList(
@@ -1483,7 +1483,9 @@ public class HkJsRuntime {
         return empty;
     }
 
-    /** 取文档：http(s) 取数后解析；空或 hiker://empty 用当前文档（l2 已准备）。 */
+    /** 取文档：http(s) 取数后解析；空或 hiker://empty 用当前文档（l2 已准备）。
+     * 注意：HTML 文本不要走这里——parseDom* 的第一参可能是规则传进来的 HTML
+     * （playhtml）或 HkItem，见 docForArg；直接调 docFor 会错查当前文档。 */
     private Document docFor(String url) {
         if (!TextUtils.isEmpty(url) && (url.startsWith("http://") || url.startsWith("https://"))) {
             fetchDocument(url);
@@ -1495,15 +1497,49 @@ public class HkJsRuntime {
         return currentDoc;
     }
 
+    /** parseDom* 第一参的文档来源（#35，修 #34 点视频卡仍弹提示的根因）。
+     * 旧 docFor 只认 http(s) URL，其余一律返回 currentDoc（详情页），于是
+     * parseDomForArray(playhtml, 'body&&.play_source_tab&&a') 在详情页上查播放页
+     * 选择器恒为空，而 parseDom(HkItem, …) 把 HkItem 调试串当 URL、同样查到
+     * 详情页首个 &lt;a&gt;。三路分流：HkItem 取其源元素 outerHtml；http(s) 取数；
+     * trim 后以 '&lt;' 开头的按 HTML 文本解析（base 取当前页地址，相对链接以此
+     * 解析；不改 currentDoc）；其余（空、hiker://empty）回落到 docFor。 */
+    private Document docForArg(Object arg) {
+        if (arg instanceof HkItem) {
+            String html = ((HkItem) arg).getSourceHtml();
+            if (!TextUtils.isEmpty(html)) {
+                return Jsoup.parse(html, baseUri());
+            }
+            return docFor("");
+        }
+        String s = arg == null ? "" : Context.toString(arg);
+        if (!TextUtils.isEmpty(s)) {
+            String t = s.trim();
+            if (t.startsWith("http://") || t.startsWith("https://")) {
+                fetchDocument(s);
+                return currentDoc;
+            }
+            if (t.startsWith("<")) {
+                return Jsoup.parse(s, baseUri());
+            }
+        }
+        return docFor(s);
+    }
+
+    /** 解析 HTML 文本时的 base URI（相对链接以此解析）。 */
+    private String baseUri() {
+        if (!TextUtils.isEmpty(currentDocUrl)) return currentDocUrl;
+        return currentUrl == null ? "" : currentUrl;
+    }
+
     /** parseDom(url, rule[, extra])：单值（h.f）。 */
     private Object doParseDom(Object[] args) {
-        String url = argString(args, 0, "");
         String rule = argString(args, 1, "");
         if (rule.trim().startsWith("js:")) {
             SpiderDebug.log("HkJsRuntime", "parseDom 收到 js: 规则，本步不支持：%s", rule);
             return "";
         }
-        return evalFirstNonEmptyString(docFor(url), rule);
+        return evalFirstNonEmptyString(docForArg(args != null && args.length > 0 ? args[0] : null), rule);
     }
 
     /**
@@ -1511,7 +1547,7 @@ public class HkJsRuntime {
      * 返回 Rhino NativeArray（元素为 HkItem Java 对象；setResult 能直接收）。
      */
     private Object doParseDomForArray(Context cx, Scriptable scope, Object[] args) {
-        List<HkItem> items = selectItems(argString(args, 0, ""), argString(args, 1, ""));
+        List<HkItem> items = selectItems(args != null && args.length > 0 ? args[0] : null, argString(args, 1, ""));
         return cx.newArray(scope, items.toArray());
     }
 
@@ -1520,9 +1556,11 @@ public class HkJsRuntime {
         return selectItems(url, rule);
     }
 
-    /** 选择器链取卡片列表（parseDomForArray 的共享实现；第 1 步启发式拼卡片）。 */
-    private List<HkItem> selectItems(String url, String rule) {
-        ChainResult chain = evalFirstNonEmptyElements(docFor(url), rule);
+    /** 选择器链取卡片列表（parseDomForArray 的共享实现；第 1 步启发式拼卡片）。
+     * 第一参可以是 URL、HTML 文本或 HkItem（见 docForArg）；拼卡片时把源元素
+     * outerHtml 记进 HkItem.sourceHtml，供 parseDom* 把卡片再当查询源用。 */
+    private List<HkItem> selectItems(Object src, String rule) {
+        ChainResult chain = evalFirstNonEmptyElements(docForArg(src), rule);
         List<HkItem> items = new ArrayList<>();
         if (chain.elements != null) {
             for (Element el : chain.elements) {
@@ -1531,7 +1569,9 @@ public class HkJsRuntime {
                 String title = link != null ? link.text() : el.text();
                 String href = link != null ? link.absUrl("href") : el.absUrl("href");
                 String pic = img != null ? img.absUrl("src") : "";
-                items.add(new HkItem(title.trim(), href, pic, ""));
+                HkItem item = new HkItem(title.trim(), href, pic, "");
+                item.setSourceHtml(el.outerHtml());
+                items.add(item);
             }
         }
         return items;
@@ -1539,9 +1579,8 @@ public class HkJsRuntime {
 
     /** parseDomForHtml(url, rule)：首个匹配元素的 outerHtml。 */
     private Object doParseDomForHtml(Object[] args) {
-        String url = argString(args, 0, "");
         String rule = argString(args, 1, "");
-        ChainResult chain = selectChain(docFor(url), rule);
+        ChainResult chain = selectChain(docForArg(args != null && args.length > 0 ? args[0] : null), rule);
         if (chain.elements == null || chain.elements.isEmpty()) return "";
         Element first = chain.elements.first();
         return first == null ? "" : first.outerHtml();

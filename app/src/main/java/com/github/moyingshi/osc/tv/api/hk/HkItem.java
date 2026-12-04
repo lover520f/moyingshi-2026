@@ -62,6 +62,18 @@ public class HkItem {
     @SerializedName("rule")
     private String rule = "";
 
+    /** selectItems 拼卡片时记下的源元素 outerHtml（不参与 Gson 序列化；只供 parseDom* 把
+     * HkItem 再当查询源用。fromJs / 复制构造的卡片没有它，读到空串即回落到当前文档）。 */
+    private transient String sourceHtml = "";
+
+    public String getSourceHtml() {
+        return sourceHtml == null ? "" : sourceHtml;
+    }
+
+    public void setSourceHtml(String html) {
+        this.sourceHtml = html == null ? "" : html;
+    }
+
     public HkItem() {
     }
 

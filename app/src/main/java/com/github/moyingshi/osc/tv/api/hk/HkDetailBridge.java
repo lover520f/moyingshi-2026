@@ -427,6 +427,12 @@ public class HkDetailBridge {
                 HkSession.Resolved r = session.resolveSync(u);
                 if (r != null && !r.empty) {
                     String resolved = r.url == null ? "" : r.url.trim();
+                    // video:// 是懒规则“直接播 input”的标记（HkSession.lazyParse 与
+                    // HkRouter 播址处理都以剥前缀论）；先解回 input 再判可播，否则
+                    // JSON 里 url 不是 m3u8/mp4 的分集会被全数丢弃（#35）。
+                    if (resolved.regionMatches(true, 0, "video://", 0, 8)) {
+                        resolved = resolved.substring(8).trim();
+                    }
                     // 解析门：第 2 步的 isPlayable || 磁力类；ftp 也放行（第 1 件
                     // playRoute 有 ftp playType；原文段收编不收 ftp 形态，解析
                     // 后才现形的 ftp 按可播论）。
