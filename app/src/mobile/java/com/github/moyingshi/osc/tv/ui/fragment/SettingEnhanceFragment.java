@@ -13,7 +13,6 @@ import androidx.annotation.Nullable;
 import androidx.viewbinding.ViewBinding;
 
 import com.github.moyingshi.osc.tv.R;
-import com.github.moyingshi.osc.tv.bean.AiConfig;
 import com.github.moyingshi.osc.tv.bean.AudioConfig;
 import com.github.moyingshi.osc.tv.bean.ComicSourceConfig;
 import com.github.moyingshi.osc.tv.bean.NovelSourceConfig;
@@ -44,8 +43,6 @@ import com.github.moyingshi.osc.tv.ui.dialog.CustomCspDialog;
 import com.github.moyingshi.osc.tv.ui.dialog.DebugLogDialog;
 import com.github.moyingshi.osc.tv.ui.dialog.GitCloudDialog;
 import com.github.moyingshi.osc.tv.ui.dialog.LoginStateLearnDialog;
-import com.github.moyingshi.osc.tv.server.LanPeers;
-import com.github.moyingshi.osc.tv.ui.dialog.LanPairingDialog;
 import com.github.moyingshi.osc.tv.ui.dialog.ManagePageDialog;
 import com.github.moyingshi.osc.tv.ui.dialog.OneKeySyncDialog;
 import com.github.moyingshi.osc.tv.ui.dialog.RemoteTrustDialog;
@@ -58,6 +55,7 @@ import com.github.moyingshi.osc.tv.ui.dialog.WebHomeThemeDialog;
 import com.github.moyingshi.osc.tv.utils.LoginStateSync;
 import com.github.moyingshi.osc.tv.utils.Notify;
 import com.github.moyingshi.osc.tv.utils.PermissionUtil;
+import com.github.moyingshi.osc.tv.bean.AiConfig;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.moyingshi.osc.tv.web.ext.WebHomeExtensionRegistry;
 import com.google.gson.JsonObject;
@@ -157,7 +155,6 @@ public class SettingEnhanceFragment extends BaseFragment {
             setText();
             return true;
         });
-        mBinding.lanPairing.setOnClickListener(view -> LanPairingDialog.show(this, this::updateLanPairing));
     }
 
     private void reorderItems() {
@@ -226,7 +223,6 @@ public class SettingEnhanceFragment extends BaseFragment {
         safeSet("playbackWebhook", mBinding.playbackWebhookText, () -> ViewingRecordSyncStore.summary(requireContext()));
         safeSet("managePage", mBinding.managePageText, () -> getString(R.string.manage_page_web));
         safeSet("smbBrowser", mBinding.smbBrowserText, () -> getString(Setting.isSmbBrowserEnabled() ? R.string.setting_enable : R.string.setting_disable));
-        updateLanPairing();
         safeSet("remoteTrust", mBinding.remoteTrustText, () -> RemoteStore.summary(requireContext()));
         safeSet("gitCloud", mBinding.gitCloudText, () -> getString(R.string.git_cloud_account_count, GitCloudAccountStore.list().size()));
         safeSet("pluginManager", mBinding.pluginManagerText, () -> getString(R.string.plugin_manager_entry_count, PluginSourceConfig.get().entries().size()));
@@ -462,10 +458,6 @@ public class SettingEnhanceFragment extends BaseFragment {
     @Override
     public void onHiddenChanged(boolean hidden) {
         if (!hidden) setText();
-    }
-
-    private void updateLanPairing() {
-        if (mBinding != null) LanPairingDialog.updateSummary(mBinding.lanPairingText);
     }
 
     @Override
