@@ -888,6 +888,9 @@ public class HkJsRuntime {
         }
     }
 
+    /** #37 屏幕诊断：最近一次懒求值异常文本（空表示未抛错；HkSession 读它拼诊断）。 */
+    public String lastLazyError = "";
+
     /**
      * lazyRule IIFE 求值（HkSession.lazyParse 的 @lazyRule= 分支用）：
      * 先把 {@code input}（@lazyRule= 之前的 head，即 $() 的 param1，如分类地址
@@ -898,6 +901,7 @@ public class HkJsRuntime {
      */
     public String evalLazyRuleJs(String js, String input) {
         if (TextUtils.isEmpty(js)) return "";
+        lastLazyError = "";
         String code = js.trim();
         if (code.startsWith(".js:")) code = code.substring(1);
         if (code.startsWith("js:")) code = code.substring(3);
@@ -912,6 +916,7 @@ public class HkJsRuntime {
                 if (result == null || result instanceof Undefined) return "";
                 return Context.toString(result);
             } catch (Throwable e) {
+                lastLazyError = e.toString();
                 SpiderDebug.log("HkJsRuntime", "lazyRule eval failed: %s", e.toString());
                 return "";
             } finally {
@@ -1640,7 +1645,16 @@ public class HkJsRuntime {
         // Glide、拼不成完整地址就变字母块。这里按当前页地址拼成绝对地址；详情头图同路
         // （getResults → HkDetailItem.fromHkItem），一处修、列表+详情同好。
         String picBase = !TextUtils.isEmpty(currentDocUrl) ? currentDocUrl : currentUrl;
-        for (HkItem it : items) it.setPic(resolvePic(it.getPic(), picBase));
+        String picOrigin = originOf(picBase);
+        for (HkItem it : items) it.setPic(fillPicReferer(resolvePic(it.getPic(), picBase), picOrigin));
+        // #37 屏幕诊断：首条海报实际地址（logcat 主人看不到）。求值在后台线程跑，
+        // Toast 必须发到主线程；每次列表/分类/搜索/详情求值弹一次。
+        if (!items.isEmpty()) {
+            String firstPic = items.get(0).getPic();
+            final String picText = "图1：" + (TextUtils.isEmpty(firstPic) ? "空" : firstPic);
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                    Notify.show(shortText(picText, 200)));
+        }
         synchronized (evalLock) {
             results.clear();
             results.addAll(items);
@@ -1675,6 +1689,39 @@ public class HkJsRuntime {
         } catch (Throwable ignored) {
             return pic;
         }
+    }
+
+    /** #37：pic 自带的 @Referer= 值为空时填站点 origin（MacCMS 图床常拦无 Referer 的
+     * 直链）；值非空或没有该指令时不动。 */
+    private static String fillPicReferer(String pic, String origin) {
+        if (TextUtils.isEmpty(pic) || TextUtils.isEmpty(origin)) return pic;
+        int at = pic.indexOf("@Referer=");
+        if (at < 0) return pic;
+        int vStart = at + "@Referer=".length();
+        int vEnd = pic.indexOf('@', vStart);
+        if (vEnd < 0) vEnd = pic.length();
+        if (!pic.substring(vStart, vEnd).isEmpty()) return pic;
+        return pic.substring(0, vStart) + origin + pic.substring(vEnd);
+    }
+
+    /** 取页地址的 origin（scheme://host[:port]），取不到返回 ""（与 HkDetailBridge 同口径）。 */
+    private static String originOf(String pageUrl) {
+        if (pageUrl == null || pageUrl.trim().isEmpty()) return "";
+        try {
+            java.net.URL u = new java.net.URL(pageUrl.trim());
+            String host = u.getHost();
+            if (host == null || host.isEmpty()) return "";
+            int port = u.getPort();
+            return u.getProtocol() + "://" + host + (port > 0 ? ":" + port : "");
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /** 截短诊断文本（Toast 截图可读）。 */
+    private static String shortText(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, max) + "…";
     }
 
     public void setResult(List<HkItem> items) {

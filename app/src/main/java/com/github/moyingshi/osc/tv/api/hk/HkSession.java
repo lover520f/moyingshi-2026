@@ -49,6 +49,11 @@ public final class HkSession {
     private final HkRule rule;
     private final HkJsRuntime runtime;
 
+    /** #37 屏幕诊断：最近一次 @lazyRule= 懒解析结论（供详情桥弹 Toast，logcat 主人看不到）。 */
+    public String lastLazyDiag = "";
+    /** 最近一次懒求值异常文本（空表示求值未抛错）。 */
+    private String lastLazyError = "";
+
     private HkSession(HkRule rule) {
         this.rule = rule;
         this.runtime = HkEngine.getOrCreateRuntime(rule);
@@ -252,6 +257,17 @@ public final class HkSession {
         // 既是标记清理后的干净地址，又是绝对地址。
         String evaluated = evalLazyJs(lazyJs, headResolved);
         String target = TextUtils.isEmpty(evaluated) ? headResolved : parse(stripLazyMarkers(evaluated));
+        // #37 屏幕诊断：记下本次懒解析结论（详情桥弹到屏幕上）。
+        if (TextUtils.isEmpty(evaluated)) {
+            lastLazyDiag = !TextUtils.isEmpty(lastLazyError)
+                    ? "懒解析失败：" + lastLazyError : "懒解析返回空→播原页";
+        } else if (evaluated.regionMatches(true, 0, "video://", 0, 8)) {
+            lastLazyDiag = "懒解析得非视频址→播原页";
+        } else if (TextUtils.isEmpty(target)) {
+            lastLazyDiag = "懒解析OK但地址为空";
+        } else {
+            lastLazyDiag = "懒解析OK→" + target;
+        }
         if (TextUtils.isEmpty(target)) {
             cb.onEmpty();
             return;
@@ -324,10 +340,16 @@ public final class HkSession {
      */
     private String evalLazyJs(String js, String input) {
         if (TextUtils.isEmpty(js)) return "";
+        lastLazyError = "";
         try {
             HkEngine.ensureInit(runtime);
-            return runtime.evalLazyRuleJs(js, input);
+            String r = runtime.evalLazyRuleJs(js, input);
+            // 求值内部已吞掉 JS 异常并回 ""（见 HkJsRuntime.evalLazyRuleJs）：空结果时
+            // 把那边的异常文本带回来，否则“失败”与“无返回”分不出来。
+            if ((r == null || r.isEmpty()) && runtime != null) lastLazyError = runtime.lastLazyError;
+            return r;
         } catch (Throwable e) {
+            lastLazyError = e.toString();
             SpiderDebug.log("hk", "lazyRule eval failed: %s", e.toString());
             return "";
         }

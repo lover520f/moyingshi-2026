@@ -1,11 +1,15 @@
 package com.github.moyingshi.osc.tv.api.hk;
 
+import android.os.Handler;
+import android.os.Looper;
+
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.moyingshi.osc.tv.api.SiteApi;
 import com.github.moyingshi.osc.tv.bean.Episode;
 import com.github.moyingshi.osc.tv.bean.Flag;
 import com.github.moyingshi.osc.tv.bean.Site;
 import com.github.moyingshi.osc.tv.bean.Vod;
+import com.github.moyingshi.osc.tv.utils.Notify;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -46,6 +50,9 @@ import java.util.Map;
  * </ul>
  */
 public class HkDetailBridge {
+
+    /** #37 屏幕诊断：本次 toVod 是否已弹过懒解析结论（只弹一次 Toast）。 */
+    private static boolean diagToasted = false;
 
     // ================= 点击下标一次性承接槽 =================
 
@@ -150,6 +157,8 @@ public class HkDetailBridge {
                 ? detail.getPageUrl() : (itemUrl == null ? "" : itemUrl);
         // #36：详情页 origin，供解析出的视频直链附 Referer（见 resolveEpisode）。
         String siteOrigin = originOf(pageUrl);
+        // #37 屏幕诊断：每张详情页只弹一次懒解析结论。
+        diagToasted = false;
         // ① 干跑分类：只写标不删条目，准入门读标。
         classifyDetailItems(rule, detail);
         // ② 段收编＋准入（段级结构认据，不逐条判形态）。
@@ -452,8 +461,23 @@ public class HkDetailBridge {
                 && out.regionMatches(true, 0, "http", 0, 4) && !out.contains(";{")) {
             out = out + ";{Referer@" + siteOrigin + "}";
         }
+        // #37 屏幕诊断：首个含 @lazyRule= 的集，把懒解析结论弹到屏幕上（logcat 主人看不到）。
+        // 详情组装在后台线程跑，Toast 必须发到主线程。
+        if (u.contains("@lazyRule=") && !diagToasted && session != null) {
+            diagToasted = true;
+            String d = session.lastLazyDiag;
+            if (d == null || d.isEmpty()) d = out.isEmpty() ? "懒解析无结论且集被丢弃" : "懒解析OK→" + out;
+            final String text = "海阔诊断 " + shortText(d, 200);
+            new Handler(Looper.getMainLooper()).post(() -> Notify.show(text));
+        }
         cache.put(u, out);
         return out;
+    }
+
+    /** 截短诊断文本（Toast 截图可读）。 */
+    private static String shortText(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, max) + "…";
     }
 
     /** 取页地址的 origin（scheme://host[:port]），取不到返回 ""。 */
