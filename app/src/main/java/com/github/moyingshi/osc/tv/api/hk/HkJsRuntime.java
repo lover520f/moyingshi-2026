@@ -130,7 +130,7 @@ public class HkJsRuntime {
      */
     private static final String BOOTSTRAP_SHIM =
             "if (typeof $ !== 'function') {"
-                    + "  var $ = function(u) { return { url: u, lazyRule: function(f) { return u; } }; };"
+                    + "  var $ = function(u) { return { url: u, lazyRule: function(f) { var code = (typeof f === 'function') ? '(' + f.toString() + ')()' : ('' + f); return u + '@lazyRule=.js:' + encodeURIComponent(code); } }; };"
                     + "  $.toString = function(f) { return '' + f; };"
                     + "}"
                     + "if (typeof $ === 'function' && typeof $.toString !== 'function') { $.toString = function(f) { return '' + f; }; }"
@@ -1577,11 +1577,15 @@ public class HkJsRuntime {
         return items;
     }
 
-    /** parseDomForHtml(url, rule)：首个匹配元素的 outerHtml。 */
+    /** parseDomForHtml(url, rule)：首个匹配元素的 outerHtml；带提取后缀（a&&Text / a&&href
+     * 等）时按提取取值（#36：之前无条件返回 outerHtml，星辰详情规则
+     * parseDomForHtml(x, 'a&&Text') 拿到的是一整段 &lt;a href=...&gt;01&lt;/a&gt;，集名直接
+     * 显示原始 HTML）。 */
     private Object doParseDomForHtml(Object[] args) {
         String rule = argString(args, 1, "");
         ChainResult chain = selectChain(docForArg(args != null && args.length > 0 ? args[0] : null), rule);
         if (chain.elements == null || chain.elements.isEmpty()) return "";
+        if (chain.extraction != null) return extractFirst(chain);
         Element first = chain.elements.first();
         return first == null ? "" : first.outerHtml();
     }
@@ -1632,16 +1636,44 @@ public class HkJsRuntime {
             HkItem item = HkItem.fromJs((Scriptable) value);
             if (item != null) items.add(item);
         }
+        // #36 海报根因：规则 JS 回填的 pic 常是相对地址（/uploads/…），之前原样交给
+        // Glide、拼不成完整地址就变字母块。这里按当前页地址拼成绝对地址；详情头图同路
+        // （getResults → HkDetailItem.fromHkItem），一处修、列表+详情同好。
+        String picBase = !TextUtils.isEmpty(currentDocUrl) ? currentDocUrl : currentUrl;
+        for (HkItem it : items) it.setPic(resolvePic(it.getPic(), picBase));
         synchronized (evalLock) {
             results.clear();
             results.addAll(items);
         }
         // #24 海报诊断：前 3 条打 title 与 pic——下次真机调试日志直接说出图地址是空
         // （引擎侧：pd/fromJs 没取到）还是有值（Glide 侧：ImgUtil/图床问题）。
+        // #36 起这里打的是拼完后的 pic：相对地址已拼成绝对地址，仍失败即看图床/Referer。
         for (int i = 0; i < Math.min(3, items.size()); i++) {
             HkItem it = items.get(i);
             SpiderDebug.log("HkJsRuntime", "setResult[%d/%d] title=%s pic=%s",
                     i, items.size(), it.getTitle(), it.getPic());
+        }
+    }
+
+    /** #36：把相对图址按当前页地址拼成绝对地址；已有协议、协议相对、纯文本回退不动。 */
+    private static String resolvePic(String pic, String base) {
+        if (TextUtils.isEmpty(pic) || TextUtils.isEmpty(base)) return pic;
+        String p = pic.trim();
+        if (p.startsWith("//")) {
+            try {
+                return new java.net.URL(base).getProtocol() + ":" + p;
+            } catch (Throwable ignored) {
+                return pic;
+            }
+        }
+        if (p.matches("^[A-Za-z][A-Za-z0-9+.-]*:.*")) return p;
+        // @ 指令（@Referer= 等）不参与判定；纯文本回退（既无 / 又无图片后缀）不是地址，不拼。
+        String head = p.split("@", 2)[0];
+        if (!head.contains("/") && !head.matches("(?i).+\\.(jpg|jpeg|png|webp|gif|bmp|avif)(\\?.*)?")) return p;
+        try {
+            return new java.net.URL(new java.net.URL(base), p).toExternalForm();
+        } catch (Throwable ignored) {
+            return pic;
         }
     }
 

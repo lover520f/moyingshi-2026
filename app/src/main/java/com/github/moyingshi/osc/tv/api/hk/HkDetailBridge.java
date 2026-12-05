@@ -148,6 +148,8 @@ public class HkDetailBridge {
         }
         String pageUrl = detail.getPageUrl() != null && !detail.getPageUrl().isEmpty()
                 ? detail.getPageUrl() : (itemUrl == null ? "" : itemUrl);
+        // #36：详情页 origin，供解析出的视频直链附 Referer（见 resolveEpisode）。
+        String siteOrigin = originOf(pageUrl);
         // ① 干跑分类：只写标不删条目，准入门读标。
         classifyDetailItems(rule, detail);
         // ② 段收编＋准入（段级结构认据，不逐条判形态）。
@@ -208,7 +210,7 @@ public class HkDetailBridge {
             if (!plan.merge) {
                 Flag flag = Flag.create(e.getKey());
                 for (int i = 0; i < candUrls.size(); i++) {
-                    String resolved = resolveEpisode(session, candUrls.get(i), resolvedCache);
+                    String resolved = resolveEpisode(session, candUrls.get(i), resolvedCache, siteOrigin);
                     if (resolved.isEmpty()) continue;
                     Episode episode = Episode.create(candNames.get(i), resolved);
                     // 源没给集名的回退序号必须打标（与 Flag/VideoActivity 推送直建同口径）：
@@ -244,7 +246,7 @@ public class HkDetailBridge {
                 for (int j = 0; j < episodeCount; j++) {
                     int[] srcs = urlIndexOf[j];
                     int src = srcs[Math.min(line, srcs.length - 1)];
-                    String resolved = resolveEpisode(session, candUrls.get(src), resolvedCache);
+                    String resolved = resolveEpisode(session, candUrls.get(src), resolvedCache, siteOrigin);
                     if (resolved.isEmpty()) continue;
                     Episode episode = Episode.create(candNames.get(repOf[j]), resolved);
                     if (candFallback.get(repOf[j])) episode.setNumberName(true);
@@ -416,7 +418,7 @@ public class HkDetailBridge {
     }
 
     /** 最终集址同步解析（第 2 步同款口径）：解析不出或解析后不可播的集丢弃。 */
-    private static String resolveEpisode(HkSession session, String url, Map<String, String> cache) {
+    private static String resolveEpisode(HkSession session, String url, Map<String, String> cache, String siteOrigin) {
         if (url == null) return "";
         String u = url.trim();
         if (u.isEmpty()) return "";
@@ -444,7 +446,27 @@ public class HkDetailBridge {
                 SpiderDebug.log("hk", "toVod resolve failed url=%s: %s", u, e.toString());
             }
         }
+        // #36：直链后附站点 Referer（;{Referer@…} 请求头块，splitEnhancement 口径，
+        // 播放链认）；这类 MacCMS 站常拦无 Referer 的直链。已有头块或非 http(s) 不追加。
+        if (!out.isEmpty() && siteOrigin != null && !siteOrigin.isEmpty()
+                && out.regionMatches(true, 0, "http", 0, 4) && !out.contains(";{")) {
+            out = out + ";{Referer@" + siteOrigin + "}";
+        }
         cache.put(u, out);
         return out;
+    }
+
+    /** 取页地址的 origin（scheme://host[:port]），取不到返回 ""。 */
+    private static String originOf(String pageUrl) {
+        if (pageUrl == null || pageUrl.trim().isEmpty()) return "";
+        try {
+            java.net.URL u = new java.net.URL(pageUrl.trim());
+            String host = u.getHost();
+            if (host == null || host.isEmpty()) return "";
+            int port = u.getPort();
+            return u.getProtocol() + "://" + host + (port > 0 ? ":" + port : "");
+        } catch (Throwable ignored) {
+            return "";
+        }
     }
 }
