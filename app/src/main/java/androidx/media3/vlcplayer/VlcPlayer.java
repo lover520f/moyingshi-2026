@@ -126,6 +126,12 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
     private int lastBoundSurfaceWidth;
     private int lastBoundSurfaceHeight;
     private boolean rebindingSurface;
+    // F1 首帧黑屏：起播时若视频轨未选上且 AWindow 还没 attach，play() 会让音频先走、
+    // 视频轨又选不上，错过第 0 分片开头的关键帧，解码器只能等下一个分片边界
+    // （3–6 秒）才出第一帧。此时暂缓 play()，等 surface 接好再起播；1.5 秒超时兜底。
+    private static final long DEFERRED_PLAY_TIMEOUT_MS = 1500;
+    private boolean deferredPlayPending;
+    private final Runnable deferredPlayTimeoutRunnable = this::onDeferredPlayTimeout;
     public VlcPlayer(Context context) {
         this(context, PlayerEngine.HARD);
     }
@@ -220,6 +226,8 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
 
     @Override
     protected ListenableFuture<?> handleSetMediaItems(List<MediaItem> mediaItems, int startIndex, long startPositionMs) {
+        // 换片：上一集暂缓的 play 作废，新片起播时重新过 F1 的门。
+        cancelDeferredPlay();
         // 换片先停掉旧媒体，避免 setMedia 之前旧片继续出声。
         // 停是异步的：返回的 future 在 native stop 完成后才完成，Media3 会等它再跑
         // prepare，旧流一定先停干净。
@@ -265,6 +273,7 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
 
     @Override
     protected ListenableFuture<?> handleRemoveMediaItems(int fromIndex, int toIndex) {
+        cancelDeferredPlay();
         ListenableFuture<?> stopFuture = stopAsync(false);
         mediaItem = null;
         playbackState = Player.STATE_IDLE;
@@ -289,9 +298,19 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
         try {
             if (playWhenReady) {
                 if (playbackState == Player.STATE_ENDED) mediaPlayer.setTime(0);
-                mediaPlayer.play();
-            } else if (mediaPlayer.isPlaying()) {
-                mediaPlayer.pause();
+                if (deferredPlayPending) {
+                    // 已在等 surface，别重复排超时；surface 接好或超时会起播。
+                } else if (shouldDeferPlayForSurface()) {
+                    deferPlayUntilSurfaceReady();
+                } else {
+                    mediaPlayer.play();
+                }
+            } else {
+                // 等待期间点暂停：取消 pending 的 play，不要出现点了暂停还自动起播。
+                cancelDeferredPlay();
+                if (mediaPlayer.isPlaying()) {
+                    mediaPlayer.pause();
+                }
             }
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "play-when-ready failed errorType=%s", e.getClass().getSimpleName());
@@ -300,14 +319,78 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
         return Futures.immediateVoidFuture();
     }
 
+    /**
+     * F1：视频轨尚未选上且 AWindow 未 attach 时暂缓起播。
+     * 读不到 attach 状态（vout 为空/反射失败）时按已接好处理，直接起播，不改现状。
+     */
+    private boolean shouldDeferPlayForSurface() {
+        if (safeTrackId(() -> mediaPlayer.getVideoTrack()) >= 0) return false;
+        Boolean attached = readAWindowAttached();
+        if (attached != null && !attached) return true;
+        Boolean waiting = readSurfacesWaiting();
+        return waiting != null && waiting;
+    }
+
+    private void deferPlayUntilSurfaceReady() {
+        deferredPlayPending = true;
+        // 等待期间保持 BUFFERING / loading：openCurrent 已这样置过，这里再明确一次，
+        // PlayerView 在等待期间显示缓冲，不会误以为已起播。
+        playbackState = Player.STATE_BUFFERING;
+        loading = true;
+        mainHandler.postDelayed(deferredPlayTimeoutRunnable, DEFERRED_PLAY_TIMEOUT_MS);
+        SpiderDebug.log(TAG, "defer play until surface ready");
+    }
+
+    private void cancelDeferredPlay() {
+        if (!deferredPlayPending) return;
+        deferredPlayPending = false;
+        mainHandler.removeCallbacks(deferredPlayTimeoutRunnable);
+    }
+
+    private void onDeferredPlayTimeout() {
+        if (!deferredPlayPending || released) return;
+        deferredPlayPending = false;
+        if (!playWhenReady || mediaItem == null || !mediaSet) return;
+        // 超时兜底：按现有行为直接起播，surface 永远不来时也不卡死。
+        SpiderDebug.log(TAG, "deferred play timeout, start anyway");
+        try {
+            mediaPlayer.play();
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "deferred play failed errorType=%s", e.getClass().getSimpleName());
+        }
+        invalidateState();
+    }
+
+    /**
+     * surface 接好后把暂缓的 play 补上。只在 AWindow 已 attach 时起播；
+     * 还没接好就继续等 surfaceCreated 或超时。bindVideoOutput 的各调用点
+     * （setVideoSurface / openCurrent / surfaceCreated / 重绑）都会走到这里。
+     */
+    private void tryStartDeferredPlay() {
+        if (!deferredPlayPending || released) return;
+        if (!playWhenReady || mediaItem == null || !mediaSet) return;
+        if (shouldDeferPlayForSurface()) return;
+        deferredPlayPending = false;
+        mainHandler.removeCallbacks(deferredPlayTimeoutRunnable);
+        SpiderDebug.log(TAG, "surface ready, start deferred play");
+        try {
+            mediaPlayer.play();
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "deferred play failed errorType=%s", e.getClass().getSimpleName());
+        }
+        invalidateState();
+    }
+
     @Override
     protected ListenableFuture<?> handleStop() {
+        cancelDeferredPlay();
         return stopAsync(true);
     }
 
     @Override
     protected ListenableFuture<?> handleRelease() {
         released = true;
+        cancelDeferredPlay();
         stopStateRefresh();
         boolean hadMedia = mediaSet;
         resetStopState(false);
@@ -546,10 +629,12 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
     @Override
     public void onNewVideoLayout(IVLCVout vlcVout, int width, int height,
                                  int visibleWidth, int visibleHeight, int sarNum, int sarDen) {
+        // F-A（v111）：只在拿到真实尺寸时写 videoSize。vout 偶尔报 0x0（v98 已见
+        // vsize=unknown），旧代码会把已知的尺寸抹回 UNKNOWN，经 onVideoSizeChanged
+        // 连 PlayerManager 的缓存一起清掉，已铺满的画面又被 setSizeFromLayout 打回
+        // 原生小画面。0x0 不写，保留上一次的已知尺寸；新片由 openCurrent 重置。
         if (width > 0 && height > 0) {
             videoSize = new VideoSize(width, height);
-        } else {
-            videoSize = VideoSize.UNKNOWN;
         }
         refreshTracks();
         invalidateState();
@@ -743,6 +828,14 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
                 || playbackState == Player.STATE_ENDED || playerError != null) return;
         long length = safeLength();
         if (length > 0) cachedDurationMs = length;
+        // F-B（v111）：媒体解析慢时，启动事件串（Playing/ESAdded/surfaceCreated/
+        // onNewVideoLayout）跑完后尺寸仍未知，之后再没人重读尺寸——宽银幕片就一直
+        // 以原生尺寸小画面播（v110 时好时坏）。每秒刷新时补读一次 track 尺寸，
+        // 读到就经下面的 invalidateState() 传出去铺满。只读操作（读已解析的轨道
+        // 列表，不重新解析、不走网络）；尺寸一旦已知就不再读。
+        if (videoSize == null || videoSize.width <= 0 || videoSize.height <= 0) {
+            readMediaTrackVideoSize();
+        }
         invalidateState();
         startStateRefresh();
     }
@@ -1034,6 +1127,8 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
             // 挂在 holder 上（mpv/ijk 同款）：surface 改尺寸时重绑，libVLC 才重新落点。
             // 放 attach 之后，避免 addCallback 立即回放 surfaceCreated 造成重入。
             registerSurfaceCallback(surfaceHolderOf(videoOutput));
+            // F1：surface 刚接好，把暂缓的 play 补上（没暂缓时是空操作）。
+            tryStartDeferredPlay();
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "bind surface failed errorType=%s", e.getClass().getSimpleName());
         }
