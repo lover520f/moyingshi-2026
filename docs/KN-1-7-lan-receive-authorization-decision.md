@@ -1,5 +1,7 @@
 # KN-1 #7 · 局域网接收授权
 
+> **已撤回（2026-12-03）**：用户要求相关改动全部回退。安全配对、TLS 控制通道、设备/敏感操作授权，以及依赖该模式的混合版本同步和旧版发送分流均已撤回；以下保留为历史记录，不再代表当前行为。当前恢复旧 HTTP 控制方式，详见 [回退记录](LAN-ROLLBACK-20261203-restore-legacy.md)。
+
 > 状态：**整体实现已接通，最终验收见 §15**。§14 为收口契约；§13 是历史逐步记录，其中明文配对、吞写盘异常等中间态已被替代，不能再当作当前实现。
 > 来源：`docs/KN-1-pc-parity-upgrade-backlog-20261126.md` 第 7 项（局域网同步/推送接收授权）。
 > 调研日期：2026-11-27（本地时间 +08:00）。
@@ -211,7 +213,7 @@ T1/T2 核心必须给出失败用例→修复后的测试输出。TLS 错指纹/
 
 | 验收 | 真实执行结果 |
 |---|---|
-| JVM 定向回归 | Gradle :app:testMobileArm64_v8aDebugUnitTest --tests com.fongmi.android.tv.server.Lan*：**81 tests，0 failures**。不依赖预先存在的临时证书；证书夹具在测试内生成。 |
+| JVM 定向回归 | Gradle :app:testMobileArm64_v8aDebugUnitTest --tests com.github.moyingshi.osc.tv.server.Lan*：**81 tests，0 failures**。不依赖预先存在的临时证书；证书夹具在测试内生成。 |
 | 双 flavor 构建 | :app:assembleMobileArm64_v8aDebug、:app:assembleMobileArm64_v8aDebugAndroidTest、:app:assembleLeanbackArm64_v8aDebug：同轮 **BUILD SUCCESSFUL**。后续只改测试夹具，再构建 androidTest 成功。 |
 | AndroidKeyStore 与生产 TLS | 隔离 emulator-5558/API28：instrument 报 **12 tests，0 failures**（其中 crossDevice role-only 1 个按设计跳过）。实际执行涵盖 prehashed TLS 签名、正确/错误 pin、读取请求体前拒绝、16 次连续连接、慢握手并发隔离、query/body 污染拒绝、配对状态重载/撤销、本机敏感权限、备份和真实 APK multipart 上传及 journal 恢复。 |
 | 双设备和真实发送 UI | emulator-5554 发送，5558 接收，经 adb 桥接：核对展示指纹与接收本地身份一致 → 点击核对 → 输入码 → 点击确认配对 → 重载发送端加密凭据 → 推送、空备份同步、测试 APK 上传。**发送端 1/1、接收端 1/1 通过**；接收事件计数证实请求穿越两个 Android 进程，不只是本地 headers 单测。 |
