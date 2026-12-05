@@ -147,6 +147,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     public static final String ERROR_INVALID_MEDIA_DATA = "MPV_INVALID_MEDIA_DATA";
     public static final String ERROR_DECODE_FAILED = "MPV_DECODE_FAILED";
     public static final String ERROR_VIDEO_OUTPUT_FAILED = "MPV_VIDEO_OUTPUT_FAILED";
+    public static final String ERROR_VIDEO_DECODE_RECOVERY = "MPV_VIDEO_DECODE_RECOVERY";
 
     private static final Commands COMMANDS = new Commands.Builder()
             .add(COMMAND_PLAY_PAUSE)
@@ -434,6 +435,12 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     private String cachedCurrentVo;
     private boolean androidFelActive;
     private boolean videoFrameSubmitted;
+    private final MpvVideoOutputRecoveryPolicy videoOutputRecovery = new MpvVideoOutputRecoveryPolicy();
+    private boolean recoveryVideoTrack;
+    private boolean recoveryVideoDisabled;
+    private boolean recoverySoftwareFallbackDisabled;
+    private boolean recoverySeeking;
+    private boolean recoveryNativePaused;
     private boolean firstVideoFrameReported;
     private boolean newlyRenderedFirstFrame;
     private String cachedCurrentGpuContext;
@@ -663,6 +670,11 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         currentLikelyDash = false;
         currentChapter = C.INDEX_UNSET;
         resetFailureSignals();
+        videoOutputRecovery.begin(-1);
+        recoveryVideoTrack = false;
+        recoveryVideoDisabled = false;
+        recoverySoftwareFallbackDisabled = false;
+        recoverySeeking = false;
         recentLogs.clear();
         playerError = null;
         mainHandler.removeCallbacks(mediaReplacementStopTimeoutRunnable);
@@ -1707,6 +1719,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         long logGeneration = propertyGeneration.get();
         boolean debug = SpiderDebug.isEnabled();
         boolean fatalFel = MpvDiagnosticsPolicy.isFatalFelLog(level, text);
+        boolean decoderInitFailed = MpvVideoOutputRecoveryPolicy.isDecoderInitFailure(prefix, text);
         long enqueuedAtMs = debug ? SystemClock.elapsedRealtime() : 0;
         // This callback must never call MPV. Record essential native evidence before
         // a stalled UI can delay it; playback state is still confined to the main thread.
@@ -1724,6 +1737,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             }
             rememberLog(line);
             markFailureSignal(line);
+            if (decoderInitFailed) videoOutputRecovery.noteDecoderInitFailure(logGeneration);
             if (fatalFel && playerError == null) {
                 fail(mpvError(ERROR_DECODE_FAILED, line), PlaybackException.ERROR_CODE_DECODING_FAILED);
                 return;
@@ -2800,8 +2814,10 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                     Boolean.TRUE.equals(value));
             case "demuxer-cache-state/bof-cached" -> cachedCacheBof = Boolean.TRUE.equals(value);
             case "demuxer-cache-state/eof-cached" -> cachedCacheEof = Boolean.TRUE.equals(value);
+            case "seeking" -> recoverySeeking = Boolean.TRUE.equals(value);
             case "pause" -> {
                 if (value instanceof Boolean paused) {
+                    recoveryNativePaused = paused;
                     boolean activeMedia = fileLoaded
                             && !stopping
                             && !eofReached
@@ -2865,6 +2881,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             case "android-fel-bind-probe" -> diagnostics.felBindProbe().observed(value instanceof String text ? text : "unavailable");
             case "video-frame-submitted" -> {
                 videoFrameSubmitted = Boolean.TRUE.equals(value);
+                if (videoFrameSubmitted) videoOutputRecovery.noteSubmitted(propertyGeneration.get());
                 stateChanged = reportFirstSubmittedVideoFrame();
             }
             case "current-gpu-context" -> cachedCurrentGpuContext = stringValue(value, cachedCurrentGpuContext);
@@ -2905,13 +2922,22 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             case "display-sync-active" -> cachedDisplaySyncActive = Boolean.TRUE.equals(value);
             case "track-list/count" -> observeTrackProperties((int) Math.max(0, longValue(value, 0)));
             case "track-list" -> {
+                if (value instanceof MpvPropertySnapshot.TrackList tracks && tracks.valid()) {
+                    recoveryVideoTrack = tracks.entries().stream().anyMatch(track ->
+                            MpvVideoOutputRecoveryPolicy.isMotionVideoTrack(
+                                    String.valueOf(track.get("type")),
+                                    Boolean.TRUE.equals(track.get("albumart")),
+                                    Boolean.TRUE.equals(track.get("image"))));
+                }
                 int previousWidth = videoSize.width;
                 int previousHeight = videoSize.height;
                 updateVideoSize("property:" + property);
                 stateChanged = previousWidth != videoSize.width || previousHeight != videoSize.height;
                 scheduleTrackRefresh(property);
             }
-            case "vid", "aid", "sid", "secondary-sid", "sub-visibility", "current-tracks/video/id", "current-tracks/audio/id", "current-tracks/sub/id", "current-tracks/sub2/id" -> scheduleTrackRefresh(property);
+            // Native clears vid after decoder-init failure; that is not user intent.
+            case "vid" -> scheduleTrackRefresh(property);
+            case "aid", "sid", "secondary-sid", "sub-visibility", "current-tracks/video/id", "current-tracks/audio/id", "current-tracks/sub/id", "current-tracks/sub2/id" -> scheduleTrackRefresh(property);
             case "chapter" -> {
                 if (value instanceof Number number) currentChapter = number.intValue();
                 if (!shouldDeferStartupMetadataRefresh()) scheduleChapterRefresh();
@@ -3139,6 +3165,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     }
 
     private void setMpvTrack(int type, String mpvId) {
+        if (type == C.TRACK_TYPE_VIDEO) recoveryVideoDisabled = isDisabledTrackChoice(mpvId);
         if (!initialized) return;
         String property = mpvTrackProperty(type);
         if (property == null) return;
@@ -3181,6 +3208,10 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         }
         switch (eventId) {
             case MPVLib.MpvEvent.MPV_EVENT_START_FILE -> {
+                videoOutputRecovery.begin(propertyGeneration.get());
+                recoveryVideoTrack = false;
+                recoverySeeking = false;
+                recoveryNativePaused = !playWhenReady;
                 hlsAdSkipState.clear();
                 hlsAdBoundary.clear();
                 androidFelActive = false;
@@ -3214,6 +3245,10 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                     return;
                 }
                 fileLoaded = true;
+                recoverySoftwareFallbackDisabled = "no".equalsIgnoreCase(
+                        MpvConfigStore.getOptionValue("hwdec-software-fallback"));
+                recoveryVideoDisabled = MpvVideoOutputRecoveryPolicy.isExplicitVideoDisabled(
+                        MpvConfigStore.getOptionValue("vid"), config.extraOptions().get("vid"));
                 // Resolve the actual native chain once at this lifecycle
                 // boundary. Property-change delivery may follow FILE_LOADED;
                 // an earlier cached false must not trigger an App rebuild.
@@ -3303,6 +3338,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                 }
             }
             case MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
+                recoverySeeking = false;
                 boolean finishingAdSeek = hlsAdBoundary.pending();
                 hlsAdBoundary.playbackRestarted(doubleSecondsToMs(
                         doubleProperty("playback-time", cachedPositionMs / SECONDS_TO_MS), cachedPositionMs));
@@ -4819,15 +4855,52 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         updateHlsAdBoundary(cachedPositionMs);
         updatePreloadCacheOverlay();
         if (currentLikelyHls) requestHlsPreload(cachedPositionMs);
-        // Always try to get duration if we don't have it cached, to recover from missing events.
-        if (initialized && cachedDurationMs <= 0) {
-            long timelineDurationMs = doublePropertyMs("duration", -1);
-            if (timelineDurationMs > 0 && timelineDurationMs != cachedDurationMs) {
-                cachedDurationMs = timelineDurationMs;
-            }
-        }
+        refreshCacheState();
+        if (maybeRecoverMissingVideoOutput()) return;
         invalidateState();
         startStateRefresh();
+    }
+
+    private boolean isSoftwareMode() {
+        return MpvVideoOutputRecoveryPolicy.isSoftwareMode(
+                config.hwdec(), observedHwdecCurrent, cachedHwdecCurrent);
+    }
+
+    private boolean maybeRecoverMissingVideoOutput() {
+        boolean ordinary = recoveryVideoTrack && !recoveryVideoDisabled
+                && !recoverySoftwareFallbackDisabled
+                && !androidFelActive && !discNavigationActive
+                && !"yes".equals(config.extraOptions().get("android-dovi-fel"))
+                && !"no".equals(config.extraOptions().get("hwdec-software-fallback"));
+        boolean active = initialized && fileLoaded && playbackRestarted && playWhenReady
+                && !initialTrackSelectionGateActive && !recoveryNativePaused
+                && !loading && !cachedCacheUnderrun && !recoverySeeking
+                && !seekPositionState.hasTarget() && !stopping && !eofReached
+                && playbackState == Player.STATE_READY && surfaceAttached
+                && surface != null && surface.isValid();
+        boolean software = isSoftwareMode();
+        MpvVideoOutputRecoveryPolicy.Decision decision = videoOutputRecovery.evaluate(
+                propertyGeneration.get(), SystemClock.elapsedRealtime(), ordinary, active, software);
+        if (decision == MpvVideoOutputRecoveryPolicy.Decision.NONE) return false;
+        PlaybackTrace.log("mpv-video-recovery", playbackTraceId,
+                "reason=%s generation=%d submitted=%s videoTrack=%s",
+                decision, propertyGeneration.get(), videoFrameSubmitted, recoveryVideoTrack);
+        fail(mpvError(ERROR_VIDEO_DECODE_RECOVERY, decision.name()),
+                PlaybackException.ERROR_CODE_DECODING_FAILED);
+        return true;
+    }
+
+    public boolean hasVideoDecoderFailure() {
+        return videoOutputRecovery.hasDecoderFailure(propertyGeneration.get());
+    }
+
+    public boolean canRecoverVideoDecode() {
+        return recoveryVideoTrack && !recoveryVideoDisabled && !recoverySoftwareFallbackDisabled
+                && !androidFelActive
+                && !discNavigationActive
+                && !"yes".equals(config.extraOptions().get("android-dovi-fel"))
+                && !"no".equals(config.extraOptions().get("hwdec-software-fallback"))
+                && !isSoftwareMode();
     }
 
     private void applyPausedForCache(boolean pausedForCache) {
@@ -5536,10 +5609,14 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             PlaybackTrace.log("mpv", playbackTraceId, "async track snapshot count=%d", count);
         }
         List<TrackInfo> infos = new ArrayList<>();
+        recoveryVideoTrack = false;
         int audioIndex = 0;
         int subtitleIndex = 0;
         for (int i = 0; i < count; i++) {
             String mpvType = stringProperty("track-list/" + i + "/type", "");
+            if ("video".equals(mpvType) && MpvVideoOutputRecoveryPolicy.isMotionVideoTrack(mpvType,
+                    booleanProperty("track-list/" + i + "/albumart", false),
+                    booleanProperty("track-list/" + i + "/image", false))) recoveryVideoTrack = true;
             int typeIndex = "audio".equals(mpvType) ? audioIndex++ : "sub".equals(mpvType) ? subtitleIndex++ : C.INDEX_UNSET;
             TrackInfo info = readTrackInfo(i, typeIndex);
             if (info == null) continue;
