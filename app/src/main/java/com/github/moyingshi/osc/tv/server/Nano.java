@@ -13,7 +13,6 @@ import com.github.moyingshi.osc.tv.server.process.Manage;
 import com.github.moyingshi.osc.tv.server.process.Media;
 import com.github.moyingshi.osc.tv.server.process.Parse;
 import com.github.moyingshi.osc.tv.server.process.PlaybackHistoryApi;
-import com.github.moyingshi.osc.tv.server.process.LanPairingApi;
 import com.github.moyingshi.osc.tv.server.process.PlaybackProgressApi;
 import com.github.moyingshi.osc.tv.server.process.PlaybackRecordApi;
 import com.github.moyingshi.osc.tv.server.process.Proxy;
@@ -47,6 +46,7 @@ public class Nano extends NanoHTTPD {
 
     private void addProcess() {
         process = new ArrayList<>();
+        process.add(new Action());
         process.add(new Cache());
         process.add(new DebugLogs());
         process.add(new DriveCheck());
@@ -85,11 +85,6 @@ public class Nano extends NanoHTTPD {
     @Override
     public Response serve(IHTTPSession session) {
         String url = session.getUri().trim();
-        if (LanTlsPolicy.rejectPlaintext(url)) {
-            Response denied = error(Response.Status.FORBIDDEN, "Secure LAN transport required");
-            denied.closeConnection(true);
-            return denied;
-        }
         Map<String, String> files = new HashMap<>();
         boolean pcImport = ConfigImport.PATH.equals(url);
         if (pcImport) {
