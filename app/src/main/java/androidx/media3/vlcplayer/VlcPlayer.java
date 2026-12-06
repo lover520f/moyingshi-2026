@@ -5,6 +5,7 @@ import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -117,6 +118,13 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
     private boolean newlyRenderedFirstFrame;
     private boolean renderedFirstFrameSeen;
     private volatile boolean released;
+
+    // 尺寸诊断（v113 临时，只记日志）：《男左女右》在 VLC 下仍是原生小窗，同一条流
+    // 切 EXO 能读出分辨率，说明尺寸在 VLC 侧丢了。起播后 60 秒内记 onNewVideoLayout
+    // 每次参数、Media 轨道数与各视频轨宽高、videoSize 变化，区分“回调从不触发”
+    // 与“只报 0x0”。不改尺寸逻辑、不动 F1/F-B/F-A。
+    private static final long SIZE_DIAG_WINDOW_MS = 60_000;
+    private long sizeDiagStartMs;
 
     // VLC 画面落点只在 attachViews 时按当前 surface 尺寸算一次，surface 之后改尺寸
     // （进/出全屏、切画面比例）它不跟着重算，画面就一直停在起播时的小窗口里——
@@ -245,6 +253,7 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
         cachedPositionMs = Math.max(0, startPositionMs == C.TIME_UNSET ? 0 : startPositionMs);
         cachedDurationMs = C.TIME_UNSET;
         videoSize = VideoSize.UNKNOWN;
+        sizeDiagStartMs = 0;
         newlyRenderedFirstFrame = false;
         renderedFirstFrameSeen = false;
         currentPlayableUrl = null;
@@ -481,7 +490,16 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
     protected ListenableFuture<?> handleClearVideoOutput(@Nullable Object videoOutput) {
         if (videoOutput == null || videoOutput == this.videoOutput) {
             this.videoOutput = null;
-            detachVideoOutput();
+            // 切核 ANR（v112）：release() 已把 native stop + detach 交给 STOP_EXECUTOR
+            // 在后台串行跑（v90），主线程这里再调 detachViews() 会与后台 stop 在同一
+            // 个 MediaPlayer/vout 上互相等，主线程钉死 5 秒以上随后闪退。release 的
+            // 后台任务本来就会在 stop 完成后 detach（见 handleRelease），已 release
+            // 时这里只清字段、跳过主线程这次 detach；未 release 时（正常清 surface）
+            // 仍走原来的同步 detach。两条切核路径（switchPlayer 结果/手动）都先
+            // release 再 onPlayerRebuild→setPlayer(null)，都盖住；rebuildPlayer 同理。
+            if (!released) {
+                detachVideoOutput();
+            }
         }
         return Futures.immediateVoidFuture();
     }
@@ -541,6 +559,7 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
             }
             case MediaPlayer.Event.Playing:
                 prepared = true;
+                if (sizeDiagStartMs == 0) sizeDiagStartMs = SystemClock.elapsedRealtime();
                 playbackState = Player.STATE_READY;
                 loading = false;
                 playerError = null;
@@ -633,8 +652,15 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
         // vsize=unknown），旧代码会把已知的尺寸抹回 UNKNOWN，经 onVideoSizeChanged
         // 连 PlayerManager 的缓存一起清掉，已铺满的画面又被 setSizeFromLayout 打回
         // 原生小画面。0x0 不写，保留上一次的已知尺寸；新片由 openCurrent 重置。
+        VideoSize beforeSize = videoSize;
         if (width > 0 && height > 0) {
             videoSize = new VideoSize(width, height);
+        }
+        // 尺寸诊断（v113 临时，只记日志）：记每次回调参数与 videoSize 变化。
+        if (isSizeDiagWindow()) {
+            SpiderDebug.log(TAG, "size-diag layout w=%d h=%d vis=%dx%d sar=%d/%d videoSize=%s->%s",
+                    width, height, visibleWidth, visibleHeight, sarNum, sarDen,
+                    formatVideoSize(beforeSize), formatVideoSize(videoSize));
         }
         refreshTracks();
         invalidateState();
@@ -995,6 +1021,7 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
             IMedia media = mediaPlayer.getMedia();
             if (media == null) return;
             int count = media.getTrackCount();
+            VideoSize beforeSize = videoSize;
             for (int i = 0; i < count; i++) {
                 IMedia.Track track = media.getTrack(i);
                 if (track instanceof IMedia.VideoTrack videoTrack) {
@@ -1008,12 +1035,53 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
                             && (videoSize == null || videoSize.width <= 0 || videoSize.height <= 0)) {
                         videoSize = new VideoSize(videoTrack.width, videoTrack.height);
                     }
+                    // 尺寸诊断（v113 临时，只记日志）：记轨道数与各视频轨宽高、
+                    // 以及 videoSize 变化，区分“轨道里没有尺寸”与“有尺寸但没填进去”。
+                    // 填尺寸的逻辑与 return 位置与原来完全一致，只多记一行日志。
+                    if (isSizeDiagWindow()) {
+                        SpiderDebug.log(TAG, "size-diag mtrack count=%d videoTracks=[%s] videoSize=%s->%s",
+                                count, summarizeMediaVideoTracks(media, count),
+                                formatVideoSize(beforeSize), formatVideoSize(videoSize));
+                    }
                     return;
                 }
+            }
+            // 尺寸诊断（v113 临时，只记日志）：有轨道但无视频轨，或 0 条轨道。
+            if (isSizeDiagWindow()) {
+                SpiderDebug.log(TAG, "size-diag mtrack count=%d videoTracks=[] videoSize=%s",
+                        count, formatVideoSize(videoSize));
             }
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "media track video size read failed errorType=%s", e.getClass().getSimpleName());
         }
+    }
+
+    /** 尺寸诊断（v113 临时，只读）：汇总全部视频轨宽高，如 "1920x1080,1280x720"。 */
+    private String summarizeMediaVideoTracks(IMedia media, int count) {
+        StringBuilder summary = new StringBuilder();
+        try {
+            for (int i = 0; i < count; i++) {
+                IMedia.Track track = media.getTrack(i);
+                if (track instanceof IMedia.VideoTrack videoTrack) {
+                    if (summary.length() > 0) summary.append(',');
+                    summary.append(videoTrack.width).append('x').append(videoTrack.height);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return summary.toString();
+    }
+
+    /** 尺寸诊断窗口：起播后 60 秒内；未起播时也记（layout 回调可能先于 Playing 到）。 */
+    private boolean isSizeDiagWindow() {
+        if (released) return false;
+        if (sizeDiagStartMs == 0) return true;
+        return SystemClock.elapsedRealtime() - sizeDiagStartMs <= SIZE_DIAG_WINDOW_MS;
+    }
+
+    private static String formatVideoSize(VideoSize size) {
+        if (size == null) return "null";
+        return size.width + "x" + size.height;
     }
 
     private static boolean hasTrackId(MediaPlayer.TrackDescription[] descriptions, int id) {
@@ -1124,6 +1192,17 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
                 // bind 会把新尺寸记成“已绑定”，surfaceChanged 再来时就直接跳过了。
                 updateLastBoundSurfaceSize();
             }
+            // Route 1（v114）：把当前 surface 尺寸告诉 native vout，绕开 Java 侧
+            // videoSize。3.7.8 AAR 字节码核对：IVLCVout.setWindowSize 是公开方法，
+            // AWindow.setWindowSize 在已 attach 时调 nativeOnWindowSize 转给 native、
+            // 未 attach 时先存 mWindowWidth/mWindowHeight、attach 时重发；
+            // nativeOnWindowSize 在随包的 libvlc.so（arm64）里存在。没调它时 vout
+            // 默认窗口 == 视频尺寸，视频按原生 1:1 画——1920x816 的片在 2780x1264
+            // 的屏上只占左下角一小块（v110 起的《男左女右》小窗）；调了之后 vout
+            // 按窗口尺寸等比缩放铺满。bind 时无条件发一次（AWindow 内部对相同尺寸
+            // 去重）；surface 改尺寸时 rebind 会再发。只在主线程调（接口 @MainThread），
+            // 失败只记日志，不影响播放。不动 render 模式与 F1/F-B/F-A。
+            applyWindowSizeToVout(vout);
             // 挂在 holder 上（mpv/ijk 同款）：surface 改尺寸时重绑，libVLC 才重新落点。
             // 放 attach 之后，避免 addCallback 立即回放 surfaceCreated 造成重入。
             registerSurfaceCallback(surfaceHolderOf(videoOutput));
@@ -1131,6 +1210,33 @@ public class VlcPlayer extends SimpleBasePlayer implements IVLCVout.OnNewVideoLa
             tryStartDeferredPlay();
         } catch (Throwable e) {
             SpiderDebug.log(TAG, "bind surface failed errorType=%s", e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Route 1（v114）：把当前 surface 尺寸告诉 native vout。窗口取 holder 的
+     * surface frame（surface buffer 的真实尺寸；setFixedSize 改的就是它），
+     * TextureView 取 view 尺寸，裸 Surface 无尺寸信息时跳过。尺寸为 0（surface
+     * 还没建好）时跳过，surfaceCreated 后的 bind 会再发。失败只记日志。
+     */
+    private void applyWindowSizeToVout(IVLCVout vout) {
+        if (vout == null) return;
+        int width = 0;
+        int height = 0;
+        SurfaceHolder holder = surfaceHolderOf(videoOutput);
+        if (holder != null && holder.getSurfaceFrame() != null) {
+            Rect frame = holder.getSurfaceFrame();
+            width = frame.width();
+            height = frame.height();
+        } else if (videoOutput instanceof TextureView view) {
+            width = view.getWidth();
+            height = view.getHeight();
+        }
+        if (width <= 0 || height <= 0) return;
+        try {
+            vout.setWindowSize(width, height);
+        } catch (Throwable e) {
+            SpiderDebug.log(TAG, "setWindowSize failed errorType=%s", e.getClass().getSimpleName());
         }
     }
 
