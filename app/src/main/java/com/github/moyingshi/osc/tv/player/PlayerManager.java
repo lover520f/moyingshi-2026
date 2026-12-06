@@ -347,6 +347,7 @@ public class PlayerManager implements ParseCallback {
     private int lutApplySeq;
     private long parseHealthStartedAt;
     private boolean[] playerFallbackTried;
+    private final KernelFallbackState kernelFallbackState = new KernelFallbackState();
     private int lutWarmupRecoveredErrors;
     private int mpvOutputEvaluationSeq;
     private int mpvAutoOutputProbeAttempts;
@@ -2529,6 +2530,7 @@ public void resetTrack(int type) {
      * <p>force 同时就是归因信号：只有 onError 重试会传 true，所以原因无需额外参数。
      */
     public void preparePlayer(int type, boolean force) {
+        kernelFallbackState.clear();
         int next = resolveAvailablePlayer(PlayerSetting.sanitizePlayer(type));
         PlayerSetting.putActivePlayer(next);
         if (engine == null || player == null || (next == playerType && !force)) return;
@@ -2561,6 +2563,7 @@ public void resetTrack(int type) {
     }
 
     public void switchPlayer(int type, PlaySpec freshSpec, long position, float speed, boolean repeat) {
+        kernelFallbackState.clear();
         if (engine == null || player == null || freshSpec == null) return;
         beginIjkRuntimeManualOverride();
         beginPlaybackTrace("switch-player-fresh");
@@ -2588,6 +2591,7 @@ public void resetTrack(int type) {
     }
 
     public void switchPlayer(int type, Result result, String key, MediaMetadata metadata, boolean useParse, long position, float speed, boolean repeat) {
+        kernelFallbackState.clear();
         if (engine == null || player == null || result == null || result.hasMsg() || result.getRealUrl().isEmpty()) return;
         beginIjkRuntimeManualOverride();
         beginPlaybackTrace("switch-player-result");
@@ -2630,6 +2634,7 @@ public void resetTrack(int type) {
     }
 
     private void switchPlayer(int type, boolean manual) {
+        kernelFallbackState.clear();
         if (engine == null || player == null) return;
         type = PlayerSetting.sanitizePlayer(type);
         type = manual ? resolveManualPlayer(type) : resolveAvailablePlayer(type);
@@ -2671,6 +2676,7 @@ public void resetTrack(int type) {
 
     private void switchEngine(int type, boolean chosen, boolean notifyPrepare, int decode, long position, float speed, boolean repeat, boolean wasPlayWhenReady, String cause) {
         int previousType = playerType;
+        if (!chosen) kernelFallbackState.recordAutomaticTransition(previousType, type);
         int previousDecode = engine == null ? -1 : engine.getDecode();
         prepareSeq++;
         resetLutRuntimeState("switch_player", true);
@@ -4636,6 +4642,7 @@ public void resetTrack(int type) {
             engine.release();
             engine = replacement;
             player = replacementPlayer;
+            kernelFallbackState.recordAutomaticTransition(PlayerSetting.IJK, targetPlayer);
             playerType = targetPlayer;
             playWhenReady = wasPlayWhenReady;
             hardDecodeSwitchRetryArmed = false;
@@ -4698,6 +4705,11 @@ public void resetTrack(int type) {
             return PlayerSetting.EXO;
         }
         return PlayerSetting.IJK;
+    }
+
+    private void restoreKernelForNewPlayback() {
+        int intended = kernelFallbackState.consumeOr(playerType);
+        if (intended != playerType) preparePlayer(intended);
     }
 
     private void prepareIjkRuntimeForUserPlayback() {
@@ -6599,12 +6611,14 @@ public void resetTrack(int type) {
     public void start(PlaySpec spec, long timeout, boolean playWhenReady, long positionMs) {
         mediaSession.begin(0L);
         endPlaybackTelemetrySession("replace-start");
+        this.spec = spec;
+        restoreKernelForNewPlayback();
+        this.spec = spec;
         resetKnownDuration();
         clearPendingSubtitleApply();
         prepareIjkRuntimeForUserPlayback();
         clearPendingSwitchRestore();
         clearDanmaku("start");
-        this.spec = spec;
         pendingInitialStartPositionMs = positionMs > 0 ? positionMs : C.TIME_UNSET;
         prepareMpvOutputForNewItem();
         beginPlaybackTrace("start", false);
@@ -6632,11 +6646,14 @@ public void resetTrack(int type) {
         endPlaybackTelemetrySession("replace-parse");
         resetKnownDuration();
         clearPendingSubtitleApply();
-        prepareIjkRuntimeForUserPlayback();
         stopParse();
         clearPendingSwitchRestore();
         clearDanmaku("parse");
-        spec = PlaySpec.fromParse(result, key, metadata, useParse);
+        PlaySpec newSpec = PlaySpec.fromParse(result, key, metadata, useParse);
+        spec = newSpec;
+        restoreKernelForNewPlayback();
+        spec = newSpec;
+        prepareIjkRuntimeForUserPlayback();
         pendingInitialStartPositionMs = positionMs > 0 ? positionMs : C.TIME_UNSET;
         prepareMpvOutputForNewItem();
         beginPlaybackTrace("parse", false);
