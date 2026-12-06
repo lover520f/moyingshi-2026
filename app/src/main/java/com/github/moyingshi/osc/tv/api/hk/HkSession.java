@@ -168,6 +168,24 @@ public final class HkSession {
     }
 
     /**
+     * 懒标记体解码（hk-lazy-plus-fix）：与 {@link #unescape} 同为 % 解码，但不把
+     * '+' 当空格。标记体是 URL 编码（垫片 encodeURIComponent 口径，'+' 应为 %2B），
+     * 而 URLDecoder.decode 是表单口径，会把字面 '+' 解成空格——标记若在到达
+     * lazyParse 前已被解过一次（%2B→'+'），再经 unescape 就会把回调里的 '+' 吃掉
+     * （如星辰 dt 的 return 'video://'+input，第 12 行变 return 'video://' input，
+     * #38 诊断版实测 lazyRule#12“缺少 ';'”）。先把字面 '+' 护成 %2B 再解，则无论
+     * 标记是单编码还是已解过一次，结果都正确。
+     */
+    private static String decodeLazyBody(String input) {
+        if (input == null) return "";
+        try {
+            return URLDecoder.decode(input.replace("+", "%2B"), "UTF-8");
+        } catch (Throwable ignored) {
+            return input;
+        }
+    }
+
+    /**
      * n52.b()：懒解析执行器（第 1 步）。
      * 分流：x5Play://、{"urls":...} 多线路 JSON、webRule://、pics://、novel://、
      * video://、@lazyRule= 链（深度上限 3）、其余按普通 URL 解析。
@@ -247,7 +265,7 @@ public final class HkSession {
             return;
         }
         String head = trimmed.substring(0, lazyIndex).trim();
-        String lazyJs = unescape(trimmed.substring(lazyIndex + 10).trim());
+        String lazyJs = decodeLazyBody(trimmed.substring(lazyIndex + 10).trim());
         String headResolved = parse(stripLazyMarkers(head));
         // lazyRule 回调的 input 即 head（官方 LazyRuleParser.parseByJs：input =
         // @lazyRule= 前的 URL 部分）；这里传已解析的绝对地址：doRequest/HkHttp.fetch
