@@ -53,6 +53,8 @@ public class HkDetailBridge {
 
     /** #37 屏幕诊断：本次 toVod 是否已弹过懒解析结论（只弹一次 Toast）。 */
     private static boolean diagToasted = false;
+    // #41：详情海报地址（随懒解析 toast 一起报，凭截图定海报因）。
+    private static String diagPic = "";
 
     // ================= 点击下标一次性承接槽 =================
 
@@ -159,6 +161,7 @@ public class HkDetailBridge {
         String siteOrigin = originOf(pageUrl);
         // #37 屏幕诊断：每张详情页只弹一次懒解析结论。
         diagToasted = false;
+        diagPic = detail == null || detail.getPic() == null ? "" : detail.getPic();
         // ① 干跑分类：只写标不删条目，准入门读标。
         classifyDetailItems(rule, detail);
         // ② 段收编＋准入（段级结构认据，不逐条判形态）。
@@ -466,8 +469,14 @@ public class HkDetailBridge {
         if (u.contains("@lazyRule=") && !diagToasted && session != null) {
             diagToasted = true;
             String d = session.lastLazyDiag;
-            if (d == null || d.isEmpty()) d = out.isEmpty() ? "懒解析无结论且集被丢弃" : "懒解析OK→" + out;
-            final String text = "海阔诊断 " + shortText(d, 200);
+            // 诊断 toast 里 out 带 ;{...} 后缀时只显干净地址（后缀已由 pushPlayer 拆成真请求头）。
+            String outDisp = out;
+            int dispCut = outDisp.indexOf(";{");
+            if (dispCut >= 0) outDisp = outDisp.substring(0, dispCut);
+            if (d == null || d.isEmpty()) d = out.isEmpty() ? "懒解析无结论且集被丢弃" : "懒解析OK→" + outDisp;
+            // #41：附带详情海报地址（各截短，toast 一屏可读），凭截图定海报因。
+            String picPart = diagPic == null || diagPic.isEmpty() ? "" : " | 图:" + shortText(diagPic, 80);
+            final String text = "海阔诊断 " + shortText(d, 120) + picPart;
             new Handler(Looper.getMainLooper()).post(() -> Notify.show(text));
         }
         cache.put(u, out);
