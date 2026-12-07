@@ -285,7 +285,7 @@ public class PyLoaderLifecycleTest {
         }
 
         @Implementation
-        protected com.github.moyingshi.osc.tv.chaquo.Spider spider(String api) {
+        protected com.github.moyingshi.osc.tv.chaquo.Spider spider(String api, boolean trackVersion) {
             return spiders.get(api);
         }
     }
