@@ -8,6 +8,7 @@ import com.github.moyingshi.osc.tv.db.AppDatabase;
 import com.github.moyingshi.osc.tv.following.Following;
 import com.github.moyingshi.osc.tv.following.FollowingAgenda;
 import com.github.moyingshi.osc.tv.following.FollowingStore;
+import com.github.moyingshi.osc.tv.ui.adapter.FollowingAdapter;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -76,6 +77,8 @@ public final class ProfileStats {
     public final int endedCount;
     public final Following nextAiring;
     public final List<Following> upcomingThisMonth;
+    /** 追剧卡片行：全部追更 + 各自首选源，供我的页追剧分组直接展开（与日历页“全部”Tab 同数据源）。 */
+    public final List<FollowingAdapter.Row> trackingRows;
     public final int keepCount;
     public final List<Keep> recentKeeps;
     public final int historyCount;
@@ -119,7 +122,7 @@ public final class ProfileStats {
     public final double genreHoursTotal;
 
     private ProfileStats(int followingCount, int unwatchedTotal, int endedCount, Following nextAiring,
-                         List<Following> upcomingThisMonth, int keepCount, List<Keep> recentKeeps,
+                         List<Following> upcomingThisMonth, List<FollowingAdapter.Row> trackingRows, int keepCount, List<Keep> recentKeeps,
                          int historyCount, List<History> recentHistory, List<History> watching,
                          List<History> allHistory,
                          int movieCount, int seriesCount,
@@ -136,6 +139,7 @@ public final class ProfileStats {
         this.endedCount = endedCount;
         this.nextAiring = nextAiring;
         this.upcomingThisMonth = upcomingThisMonth;
+        this.trackingRows = trackingRows;
         this.keepCount = keepCount;
         this.recentKeeps = recentKeeps;
         this.historyCount = historyCount;
@@ -197,6 +201,11 @@ public final class ProfileStats {
             }
         }
         upcoming.sort((a, b) -> Long.compare(a.nextAirAt, b.nextAirAt));
+        // 追剧卡片行：全部追更 + 各自首选源（与 FollowingActivity.load() 同款取法）。
+        List<FollowingAdapter.Row> trackingRows = new ArrayList<>();
+        for (Following item : following) {
+            trackingRows.add(new FollowingAdapter.Row(item, FollowingStore.preferredSource(item.identityKey)));
+        }
 
         // 收藏
         List<Keep> keeps = AppDatabase.get().getKeepDao().findAll();
@@ -332,7 +341,7 @@ public final class ProfileStats {
             genreHours.add(new GenreHours(sortedGenres.get(i).getKey(), sortedGenres.get(i).getValue()));
         }
 
-        return new ProfileStats(following.size(), unwatchedTotal, endedCount, nextAiring, upcoming,
+        return new ProfileStats(following.size(), unwatchedTotal, endedCount, nextAiring, upcoming, trackingRows,
                 keeps.size(), recentKeeps, history.size(), recentHistory, watching, history,
                 movieCount, seriesCount,
                 todayHours, todayMovies, todaySeries, todayHourly,
