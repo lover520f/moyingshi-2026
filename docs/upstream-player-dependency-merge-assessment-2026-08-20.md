@@ -9,8 +9,11 @@
 
 - 2026-12-02 `P13` [MPV Vulkan 能力分层与 OpenGL 回退](P13-mpv-vulkan-capabilities.md)：已批准当前依赖＋真实能力检测；普通1.2限显式选择，旧系统回退OpenGL，现有DV严格1.3门槛保持。guard `P13-mpv-vulkan-capabilities`，实施中；不改既有MPV/FFmpeg/libplacebo资产。
 
+- 2026-12-02 `P13` [MPV Vulkan 能力分层与 OpenGL 回退](P13-mpv-vulkan-capabilities.md)：已批准当前依赖＋真实能力检测；普通1.2限显式选择，旧系统回退OpenGL，现有DV严格1.3门槛保持。guard `P13-mpv-vulkan-capabilities`，实施中；不改既有MPV/FFmpeg/libplacebo资产。
+
 - 2026-12-02 移动端音频交互适配。[手机音频小窗](MOBILE-AUDIO-MINI-player.md)
 
+- 2026-12-05 `AV-DIAG-01` [输入指纹与MPV加载时序补强](AV-DIAG-01-playback-diagnostics.md#18-输入指纹与mpv加载时序补强2026-12-05)：用户批准App诊断实施；基线 `9b769c3bcfd133f8dc902f7391b7d25f8cb5cdab`，guard `AV-DIAG-01-INPUT-LOAD`。App诊断已实现，40项定向测试、Leanback arm64 Debug构建及Mobile Java编译通过；不改native/播放策略，未安装/推送，不声称原播放故障已修复。本guard原子提交和恢复tag收尾。
 - 2026-09-18 `AV-DIAG-01` [14.18 单视频轨无效重选与重复能力日志优化](AV-DIAG-01-playback-diagnostics.md#1418-单视频轨无效重选与重复能力日志优化2026-09-18)：两项优化已实现，32项定向用例通过；日志35的18次实际查询回放将候选事件从222条减至56条。TV32快速Release在3分12秒内打包成功，APK/ZIP/签名证据及SHA-256见唯一文档；未安装、实际电视掉帧收益待在线日志对照。guard `AV-DIAG-01-EXO-RESELECT`，基线 `4818057cd64c2c62c94e7208d9121719b4d11fe0`，保护104个 `app/.cxx/` 文件；仅App Java和定向测试，native保持；本单元原子提交/tag收尾。
 
 当前恢复入口：以“稳定任务 ID 与唯一文档索引”及各任务文档顶部状态为准。完整逐提交审计已完成至检查点 43；`E1`、`E2-2`、`E-SP1`、`E2-1`、`E3-1a`、`E7-1`、`E7-2 + C3`、`E-SP3`、`E9-3`、`P1`、`P2-1`、`P2-5`、`P2-2`、`P3`、`P4-1` 和 `C0-M` 已完成验证，`E-SP2` 候选已接入但仍待实机性能/seek 验收。C0-M 已在 `9b7cf9cfbbeac00b0e5a342d4c6071c2c2d7a223` 把 MPV FFmpeg 从 `04482c8d13ac27b2a9fe93f5d388929eef8af5f4` 切换到 Exo 已验证的 `177f090e0503b7e013922ca903bde14b1c375f18`；`C2` 默认暂缓。
@@ -80,6 +83,7 @@
 | 路径边界子项 | `C-TV-FILE-SAFETY` | 通用/App | 本地 upload/newFolder/del 端点限制在共享根内，拒绝空路径与根删除 | 已实施并验证 | [C-TV-FILE-SAFETY-local-endpoint-paths.md](C-TV-FILE-SAFETY-local-endpoint-paths.md) |
 | 上传 ZIP 子项 | `C-TV-FILE-SAFETY` | 通用/App | 上传 ZIP 复用加固解压（SafeZip），条目不得逃出目标目录 | 已实施并验证 | [C-TV-FILE-SAFETY-local-upload-zip.md](C-TV-FILE-SAFETY-local-upload-zip.md) |
 | 既有应用任务续修 | `INTRO-SKIP-02` | 通用/App网络兼容 | TODB片段数据源在Android9使用隔离TLS1.3能力；非播放器上游合并阶段，保留已有任务ID | 研究与真实回归红灯已完成，兼容适配及5556验收进行中 | [INTRO-SKIP-02-sources-and-kinds.md](INTRO-SKIP-02-sources-and-kinds.md) |
+| 既有任务续修收尾 | `E-SP14` | Exo → MPV / App | 短剧自然连播＋手动提前切集的自适应下一集预载 | 主实现＋字幕/弹幕兼容已提交。代理串行续修已验收：播放缓冲＋真实保留字节覆盖当前余量后，独立additional任务预热64KiB，RAW_ONLY普通切集复用；5561正式源自然／手动均通过、前驱0次rebuffer，解析分别2次／1次；119项JVM＋17项Python通过。成功路径日志误报红绿修复，API50项及双端APK构建通过，正式包原位更新且哈希一致；独立终审无阻塞。不开放未证实并行，不改native／依赖 | [E-SP14-exo-next-episode-preload.md](E-SP14-exo-next-episode-preload.md) |
 | 既有任务续修 | `E11` | Exo/App | 压缩音频输出、跳转释放状态、隧道一致性与起播恢复 | A 为 `123d871c027eb686702766bca995f616e8d2bd1e`，首次起播研究为 `e9fef2b90ee8aa634327c2c179eb3dc5d22cb1be`，直通开关修复为 `24fa078d2dc8a404fad23fc30972e5fc4a8a1b5b`。首次快速恢复现已实现：完整 AU 供数及启动门槛读回后，以 800 ms 窗口和原始播放头/路由复核判错，使用 Media3 内部恢复复用当前媒体与缓存；保留正常直出与关闭开关的 PCM 行为。C4 第七轮合并保留本地厂商直出初始化失败立即 PCM 回退，并接入按媒体/路由失败记忆、直通开关一致性和已缓冲起播恢复；合并冲突组合的最终验证记录见唯一任务文档。 | [E11-exo-compressed-audio-direct.md](E11-exo-compressed-audio-direct.md) |
 | 插入修复 | `P11` | MPV/App | AV3A 直播使用 `.m3u8?ts=…` 媒体端点时保持分片语义，修复代理误报 HTTP 400 | 已修复；19 项定向测试、Debug/快速 Release 构建和手机同源实播通过，持续超过 6 分钟、AV3A 音频输出无写入错误；Release 已安装，视频手动解码合同保持；源内迅雷插件 Debug JNI 问题独立记录 | [P11-mpv-live-av3a.md](P11-mpv-live-av3a.md) |
 | 插入修复 | `P12` | MPV/native/App | 重编 libplayer.so 修复包名改名后 MPV 全灭：旧二进制 FindClass 旧包名 IsoSessionManager 致 ClassNotFoundException，创建门闩随之卡死；并加固 MpvPlayer 初始化失败路径 | 实施中：本地加固 + CI 重编 workflow 已提交于 fix/mpv-jni-rebuild（基线 `38097b63`），待 CI strings 校验与真机验证；新二进制另行成套提交，不与源码混提交 | [P12-mpv-jni-rebuild-rename.md](P12-mpv-jni-rebuild-rename.md) |
