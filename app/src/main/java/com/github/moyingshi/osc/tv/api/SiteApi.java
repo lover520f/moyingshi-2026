@@ -385,13 +385,39 @@ public class SiteApi {
     }
 
     private static Result pushPlayer(String flag, String url, int playerType, Source source) throws Exception {
+        // #41：先拆 ;{请求头} 块（与 HkRouter.splitEnhancement 同口径）再算 parse：
+        // SNIFFER 正则是子串 find，带块的地址仍判为视频格式（parse=0），于是播放器直接请求
+        // 字面含 ;{...} 的地址、服务端 404 → 0 KB/s；干净地址 + 真请求头才进播放器。
+        Map<String, String> headers = new ArrayMap<>();
+        String cleanUrl = stripPlayHeaders(url, headers);
         Result result = new Result();
-        result.setUrl(url);
-        result.setParse(shouldSniffPushUrl(url) ? 1 : 0);
+        result.setUrl(cleanUrl);
+        result.setParse(shouldSniffPushUrl(cleanUrl) ? 1 : 0);
         result.setFlag(flag);
+        if (!headers.isEmpty()) result.setHeader(headers);
         result.setUrl(source.fetch(result, playerType));
         SpiderDebug.log("player", result.toString());
         return result;
+    }
+
+    /**
+     * 拆播放地址里的 ;{请求头} 块：{@code url;{K@V&&K2@V2}} → 纯 url + headers。
+     * 与 {@code HkRouter.splitEnhancement} 同口径（块内 K@V 以 && 分隔），但只拆 ;{...} 段，
+     * 不动其它 ;（直链 query 里可能有 ;）。无块时原样返回。
+     */
+    static String stripPlayHeaders(String url, Map<String, String> headers) {
+        if (url == null) return "";
+        int brace = url.indexOf(";{");
+        int braceEnd = brace >= 0 ? url.lastIndexOf('}') : -1;
+        if (brace < 0 || braceEnd <= brace + 2) return url;
+        if (headers != null) {
+            String inner = url.substring(brace + 2, braceEnd);
+            for (String kv : inner.split("&&")) {
+                int at = kv.indexOf('@');
+                if (at > 0) headers.put(kv.substring(0, at).trim(), kv.substring(at + 1).trim());
+            }
+        }
+        return (url.substring(0, brace) + url.substring(braceEnd + 1)).trim();
     }
 
     private static Result pushDetail(@NonNull String id, PushParser.Parsed push) throws Exception {
