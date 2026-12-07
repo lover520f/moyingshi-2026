@@ -173,6 +173,11 @@ public class SiteViewModel extends ViewModel {
     }
 
     public void playerContent(String key, String flag, String id, SiteApi.PreparedVodPlayer prepared) {
+        playerContent(key, flag, id, com.github.moyingshi.osc.tv.setting.PlayerSetting.getActivePlayer(), prepared);
+    }
+
+    public void playerContent(String key, String flag, String id, int playerType, SiteApi.PreparedVodPlayer prepared) {
+        if (cleared) return;
         VodPlayRequest request = VodPlayRequest.create(key, flag, id);
         playback.requestPlayer(request);
         cancelPlayerFuture();
@@ -181,7 +186,7 @@ public class SiteViewModel extends ViewModel {
         try {
             future = FluentFuture.from(playerExecutor.submit(
                             () -> SiteApi.playerContent(request.getKey(), request.getFlag(), request.getId(),
-                                    com.github.moyingshi.osc.tv.setting.PlayerSetting.getActivePlayer(), prepared)))
+                                    playerType, prepared)))
                     .withTimeout(Constant.TIMEOUT_VOD, TimeUnit.MILLISECONDS, Task.scheduler());
         } catch (RejectedExecutionException e) {
             // 与 onCleared() 的竞态窗口：执行器已终止，本次请求作废即可。
