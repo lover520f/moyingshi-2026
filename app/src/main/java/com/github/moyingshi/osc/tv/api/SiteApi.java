@@ -1,9 +1,5 @@
 package com.github.moyingshi.osc.tv.api;
 
-import android.app.Activity;
-import android.net.Uri;
-import android.os.Handler;
-import android.os.Looper;
 import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
@@ -24,8 +20,6 @@ import com.github.moyingshi.osc.tv.event.CatWebEvent;
 import com.github.moyingshi.osc.tv.player.Source;
 import com.github.moyingshi.osc.tv.setting.PlayerSetting;
 import com.github.moyingshi.osc.tv.setting.SiteHealthStore;
-import com.github.moyingshi.osc.tv.theme.WebHtvAlertDialogBuilder;
-import com.github.moyingshi.osc.tv.utils.Notify;
 import com.github.moyingshi.osc.tv.utils.PushParser;
 import com.github.moyingshi.osc.tv.utils.ResUtil;
 import com.github.moyingshi.osc.tv.utils.Sniffer;
@@ -45,10 +39,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.TimeUnit;
 
 import okhttp3.Call;
-import okhttp3.Request;
 import okhttp3.Response;
 
 public class SiteApi {
@@ -398,8 +390,11 @@ public class SiteApi {
         // 字面含 ;{...} 的地址、服务端 404 → 0 KB/s；干净地址 + 真请求头才进播放器。
         Map<String, String> headers = new ArrayMap<>();
         String cleanUrl = stripPlayHeaders(url, headers);
-        // #43 播放探测（诊断版）：点播时后台试三次，不阻塞播放。
-        probePlayHeaders(cleanUrl, headers);
+        // #45：播放请求改发浏览器 UA。浏览器能播（Chrome UA）、应用 0 KB/s/涓流（OkHttp
+        // 默认 UA okhttp/4.x）：不少 CDN 把非浏览器 UA 限速或拦掉。Referer 保留（防盗链
+        // 要的就是本站 Referer）；已有 UA 时不覆盖。Exo 侧 MediaSourceFactory.applyHeaders
+        // 会把 User-Agent 取出设为 setUserAgent，其余头进默认请求头。
+        putBrowserUserAgent(headers);
         Result result = new Result();
         result.setUrl(cleanUrl);
         result.setParse(shouldSniffPushUrl(cleanUrl) ? 1 : 0);
@@ -430,69 +425,15 @@ public class SiteApi {
         return (url.substring(0, brace) + url.substring(braceEnd + 1)).trim();
     }
 
-    // #43 播放探测（诊断版，修好后删除）：浏览器能播、应用 0 KB/s，链接本身没问题，
-    // 差在应用发出的请求上。点播 m3u8 时对同一条干净地址各 GET 一次，共三种发法，
-    // toast 直接报三组状态码 + 是否拿到播放清单，下一版按结果一次修好。
-    private static final String PROBE_CHROME_UA = "Mozilla/5.0 (Linux; Android 14; RMX3800) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
+    // #45：与手机浏览器一致的 UA（RMX3800 真机型号），推送播放用它代替 OkHttp 默认 UA。
+    private static final String BROWSER_UA = "Mozilla/5.0 (Linux; Android 14; RMX3800) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
 
-    private static void probePlayHeaders(String cleanUrl, Map<String, String> headers) {
-        if (TextUtils.isEmpty(cleanUrl) || !cleanUrl.contains(".m3u8")) return;
-        final String url = cleanUrl;
-        final Map<String, String> hdrs = new ArrayMap<>();
-        if (headers != null) hdrs.putAll(headers);
-        new Thread(() -> {
-            String a = probeGet(url, hdrs, null);
-            String b = probeGet(url, null, null);
-            String c = probeGet(url, null, PROBE_CHROME_UA);
-            String text = "播放探测 有头:" + a + " 无头:" + b + " 仿浏览器:" + c;
-            SpiderDebug.log("player", "probe %s", text);
-            new Handler(Looper.getMainLooper()).post(() -> {
-                Notify.show(text);
-                showProbeDialog(text, url);
-            });
-        }).start();
-    }
-
-    // #44：toast 会被别的提示顶掉、也可能在报错屏出现前就消失，改成常驻弹窗（点确定才消失），
-    // 无当前 Activity 时只发 toast。任何异常不影响播放。
-    private static void showProbeDialog(String text, String url) {
-        try {
-            Activity activity = App.activity();
-            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
-            String host = Uri.parse(url).getHost();
-            String message = text + "\n地址：" + (host == null ? url : host);
-            new WebHtvAlertDialogBuilder(activity)
-                    .setTitle("播放探测")
-                    .setMessage(message)
-                    .setPositiveButton("确定", null)
-                    .show();
-        } catch (Throwable ignored) {
+    private static void putBrowserUserAgent(Map<String, String> headers) {
+        if (headers == null) return;
+        for (String key : headers.keySet()) {
+            if ("User-Agent".equalsIgnoreCase(key)) return;
         }
-    }
-
-    private static String probeGet(String url, Map<String, String> headers, String ua) {
-        Request.Builder builder = new Request.Builder().url(url);
-        if (headers != null) {
-            for (Map.Entry<String, String> e : headers.entrySet()) {
-                if (e.getKey() != null && e.getValue() != null) builder.header(e.getKey(), e.getValue());
-            }
-        }
-        if (ua != null) builder.header("User-Agent", ua);
-        okhttp3.OkHttpClient client = OkHttp.player().newBuilder()
-                .connectTimeout(2, TimeUnit.SECONDS)
-                .readTimeout(2, TimeUnit.SECONDS).build();
-        try (Response res = client.newCall(builder.build()).execute()) {
-            String mark = "非清单";
-            if (res.body() != null) {
-                String body = res.body().string();
-                if (body != null && body.startsWith("#EXTM3U")) mark = "清单";
-            }
-            return res.code() + "/" + mark;
-        } catch (java.net.SocketTimeoutException e) {
-            return "超时";
-        } catch (Throwable e) {
-            return "异常";
-        }
+        headers.put("User-Agent", BROWSER_UA);
     }
 
     private static Result pushDetail(@NonNull String id, PushParser.Parsed push) throws Exception {
