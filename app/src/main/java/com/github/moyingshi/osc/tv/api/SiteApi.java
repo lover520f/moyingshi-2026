@@ -1,5 +1,7 @@
 package com.github.moyingshi.osc.tv.api;
 
+import android.app.Activity;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -22,6 +24,7 @@ import com.github.moyingshi.osc.tv.event.CatWebEvent;
 import com.github.moyingshi.osc.tv.player.Source;
 import com.github.moyingshi.osc.tv.setting.PlayerSetting;
 import com.github.moyingshi.osc.tv.setting.SiteHealthStore;
+import com.github.moyingshi.osc.tv.theme.WebHtvAlertDialogBuilder;
 import com.github.moyingshi.osc.tv.utils.Notify;
 import com.github.moyingshi.osc.tv.utils.PushParser;
 import com.github.moyingshi.osc.tv.utils.ResUtil;
@@ -443,8 +446,28 @@ public class SiteApi {
             String c = probeGet(url, null, PROBE_CHROME_UA);
             String text = "播放探测 有头:" + a + " 无头:" + b + " 仿浏览器:" + c;
             SpiderDebug.log("player", "probe %s", text);
-            new Handler(Looper.getMainLooper()).post(() -> Notify.show(text));
+            new Handler(Looper.getMainLooper()).post(() -> {
+                Notify.show(text);
+                showProbeDialog(text, url);
+            });
         }).start();
+    }
+
+    // #44：toast 会被别的提示顶掉、也可能在报错屏出现前就消失，改成常驻弹窗（点确定才消失），
+    // 无当前 Activity 时只发 toast。任何异常不影响播放。
+    private static void showProbeDialog(String text, String url) {
+        try {
+            Activity activity = App.activity();
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+            String host = Uri.parse(url).getHost();
+            String message = text + "\n地址：" + (host == null ? url : host);
+            new WebHtvAlertDialogBuilder(activity)
+                    .setTitle("播放探测")
+                    .setMessage(message)
+                    .setPositiveButton("确定", null)
+                    .show();
+        } catch (Throwable ignored) {
+        }
     }
 
     private static String probeGet(String url, Map<String, String> headers, String ua) {
@@ -456,8 +479,8 @@ public class SiteApi {
         }
         if (ua != null) builder.header("User-Agent", ua);
         okhttp3.OkHttpClient client = OkHttp.player().newBuilder()
-                .connectTimeout(4, TimeUnit.SECONDS)
-                .readTimeout(4, TimeUnit.SECONDS).build();
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .readTimeout(2, TimeUnit.SECONDS).build();
         try (Response res = client.newCall(builder.build()).execute()) {
             String mark = "非清单";
             if (res.body() != null) {
