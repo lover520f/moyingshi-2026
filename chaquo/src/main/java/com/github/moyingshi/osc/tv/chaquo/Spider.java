@@ -104,6 +104,11 @@ public class Spider extends com.github.catvod.crawler.Spider {
         return toStr(app.callAttr("playerContent", obj, flag, id, gson.toJson(vipFlags)));
     }
 
+    public String playerContentForPreload(String flag, String id, List<String> vipFlags, boolean bypassLocalProxyRewrite) {
+        if (!bypassLocalProxyRewrite) return playerContent(flag, id, vipFlags);
+        return toStr(app.callAttr("playerContentForPreload", obj, flag, id, gson.toJson(vipFlags), true));
+    }
+
     @Override
     public String liveContent(String url) {
         return toStr(app.callAttr("liveContent", obj, url));

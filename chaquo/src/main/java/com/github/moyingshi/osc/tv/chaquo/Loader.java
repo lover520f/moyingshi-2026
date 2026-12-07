@@ -70,7 +70,9 @@ public class Loader {
             }
         }
         var loaded = app.callAttr("spider_with_version", Path.py().getAbsolutePath(), source, name).asList();
-        Spider spider = new Spider(app, loaded.get(0), api, null);
+        PyObject obj = loaded.get(0);
+        PyObject owner = app.callAttr("spider_entry_owner", obj);
+        Spider spider = new Spider(app, obj, api, owner);
         versions.put(spider, loaded.get(1).toString());
         return spider;
     }
@@ -97,9 +99,10 @@ public class Loader {
     public Spider initSnapshot(byte[] script, String site, String extend, java.util.function.Consumer<Spider> beforeInit) {
         String name = "worker_" + java.util.UUID.randomUUID().toString().replace("-", "") + ".py";
         var obj = app.callAttr("spider_from_snapshot", Path.py().getAbsolutePath(), script, name);
+        var owner = app.callAttr("spider_entry_owner", obj);
         var dependency = app.callAttr("getDependence", obj);
         if (dependency != null && !dependency.asList().isEmpty()) throw new IllegalStateException("unverified worker dependency");
-        var spider = new Spider(app, obj, name);
+        var spider = new Spider(app, obj, name, owner);
         spider.siteKey = site;
         obj.put("siteKey", site);
         beforeInit.accept(spider);
