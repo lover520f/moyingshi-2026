@@ -1636,6 +1636,25 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
         return getPlaybackControlTitle(mEpisodeAdapter == null || mEpisodeAdapter.isEmpty() ? null : getEpisode());
     }
 
+    private String nextEpisodePreloadBlockReason() {
+        if (isOriginSession()) return "origin_session";
+        if (mShortDramaQueueSessionActive) return "short_drama_session";
+        if (!com.github.moyingshi.osc.tv.setting.PreloadSetting.isNextEpisodePreload()) return "disabled";
+        if (!mNextEpisodePreloadForeground) return "background";
+        if (isInPictureInPictureMode()) return "picture_in_picture";
+        if (!isOwner() || isFinishing() || isDestroyed() || mHistory == null || service() == null || player() == null)
+            return "page_not_ready";
+        if (!player().isExo() && !player().isMpv()) return "unsupported_engine";
+        if (mHistory.getOpening() > 0) return "opening_skip";
+        if (player().isRepeatOne() || isAudioOnly() || isMusicLike() || hasDiscNavigationTimeline())
+            return "ineligible_current_media";
+        return null;
+    }
+
+    private NextEpisodePreload.Target nextEpisodePreloadTarget() {
+        return nextEpisodePreloadBlockReason() == null ? logicalVodQueueTarget() : null;
+    }
+
     private CharSequence getPlaybackControlTitle(Episode episode) {
         String name = getPlaybackName();
         String title = getEpisodeTitle(episode);
@@ -2400,12 +2419,16 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
         int top = Math.max(margin, Math.round(mBinding.video.getHeight() * 0.65f - height / 2f));
         FrameLayout.LayoutParams leftParams = (FrameLayout.LayoutParams) mCustomLeftButtons.getLayoutParams();
         FrameLayout.LayoutParams rightParams = (FrameLayout.LayoutParams) mCustomRightButtons.getLayoutParams();
-        leftParams.width = width;
-        rightParams.width = width;
-        leftParams.topMargin = top;
-        rightParams.topMargin = top;
-        mCustomLeftButtons.setLayoutParams(leftParams);
-        mCustomRightButtons.setLayoutParams(rightParams);
+        if (leftParams.width != width || leftParams.topMargin != top) {
+            leftParams.width = width;
+            leftParams.topMargin = top;
+            mCustomLeftButtons.setLayoutParams(leftParams);
+        }
+        if (rightParams.width != width || rightParams.topMargin != top) {
+            rightParams.width = width;
+            rightParams.topMargin = top;
+            mCustomRightButtons.setLayoutParams(rightParams);
+        }
     }
 
     private void updateCustomButtonVisibility() {
@@ -2691,29 +2714,38 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
         if (item != null) mTmdbUIAdapter.prefetch(item);
     }
 
+    private boolean advancePreparedNext() {
+        if (mVodEpisodeQueue.hasExplicitRequest()) return true;
+        var target = nextEpisodePreloadTarget();
+        if (target == null || !canCommitVodEpisodeQueue(target)) return false;
+        var owner = player();
+        Episode next = getAdjacentEpisode(1);
+        if (next == null) return false;
+        var metadata = buildMetadata().buildUpon().setSubtitle(next.getName()).build();
+        if (mVodEpisodeQueue.advanceExplicit(owner, target, null, metadata)) return true;
+        long now = android.os.SystemClock.elapsedRealtime();
+        var draft = mNextEpisodePreload.takePlaylistResult(owner.getPlayer(), target, now);
+        if (draft != null) {
+            try { return mVodEpisodeQueue.advanceExplicit(owner, target, draft, metadata); }
+            finally { draft.closeUnused(); }
+        }
+        if (!owner.isMpv()) return false;
+        var raw = mNextEpisodePreload.takeRawPrepared(owner.getPlayer(), target, now);
+        return mVodEpisodeQueue.projectExplicitMpv(owner, target, raw, metadata, () -> checkNext(true));
+    }
+
     private final NextEpisodePreload mNextEpisodePreload = new NextEpisodePreload();
     private final com.github.moyingshi.osc.tv.playback.vod.VodEpisodeQueue mVodEpisodeQueue =
             new com.github.moyingshi.osc.tv.playback.vod.VodEpisodeQueue(this::canCommitVodEpisodeQueue,
                     this::saveVodQueuePredecessor, this::applyVodEpisodeQueue, this::fallbackVodEpisodeQueue);
     private boolean mNextEpisodePreloadForeground;
 
-    private NextEpisodePreload.Target nextEpisodePreloadTarget() {
-        if (!mNextEpisodePreloadForeground || isInPictureInPictureMode()
-                || !com.github.moyingshi.osc.tv.setting.PreloadSetting.isNextEpisodePreload()
-                || !isOwner() || isFinishing() || isDestroyed() || mHistory == null || service() == null
-                || player() == null || !player().isExo() && !player().isMpv() || player().isRepeatOne() || isAudioOnly() || isMusicLike()
-                || mHistory.getOpening() > 0 || hasDiscNavigationTimeline()) {
-            return null;
-        }
-        return logicalVodQueueTarget();
-    }
-
     private NextEpisodePreload.Target logicalVodQueueTarget() {
         Flag flag = getFlag();
         Episode current = getEpisode();
-        Episode next = getAdjacentEpisode(1);
+        Episode next = getAdjacentEpisode(mHistory != null && mHistory.isRevPlay() ? -1 : 1);
         return flag == null || current == null || next == null || next.isSelected()
-                || next.getUrl().isEmpty() ? null
+                || next.getUrl().isEmpty() || hasShortDramaStoredPosition(next) ? null
                 : new NextEpisodePreload.Target(getHistoryKey(), getKey(), flag.getFlag(), current.getUrl(),
                         getEpisodePlayFlag(flag, next), next.getUrl());
     }
@@ -2721,18 +2753,25 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
     private void updateNextEpisodePreload() {
         var target = nextEpisodePreloadTarget();
         if (target == null) {
-            resetNextEpisodePreload();
+            mVodEpisodeQueue.cancel();
+            String reason = nextEpisodePreloadBlockReason();
+            mNextEpisodePreload.reportBlocked(reason == null ? "no_adjacent" : reason);
             return;
         }
         var owner = player();
         var nativePlayer = owner.getPlayer();
         long now = android.os.SystemClock.elapsedRealtime();
         if (mVodEpisodeQueue.isRefused(target)) { resetNextEpisodePreload(); return; }
+        if (mVodEpisodeQueue.hasExplicitRequest()) {
+            mVodEpisodeQueue.offer(owner, target, null, null);
+            return;
+        }
         boolean queueAllowed = mHistory.getEnding() <= 0 && PlayerSetting.isAutoPlay();
-        mNextEpisodePreload.tick(nativePlayer, target, now, queueAllowed, owner.isMpv());
+        mNextEpisodePreload.tick(nativePlayer, target, now, queueAllowed, owner.isMpv(),
+                owner.hasRenderedVodFrame(), owner.takeNextEpisodeSeekPending());
         var draft = canCommitVodEpisodeQueue(target) ? mNextEpisodePreload.peekPlaylistResult(nativePlayer, target, now) : null;
         mVodEpisodeQueue.offer(owner, mHistory.getEnding() > 0 ? null : target, draft,
-                draft == null ? null : buildMetadata().buildUpon().setSubtitle(getAdjacentEpisode(1).getName()).build());
+                draft == null ? null : buildMetadata().buildUpon().setSubtitle(getAdjacentEpisode(mHistory != null && mHistory.isRevPlay() ? -1 : 1).getName()).build());
     }
 
     private boolean canCommitVodEpisodeQueue(NextEpisodePreload.Target target) {
@@ -2750,7 +2789,7 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
         resetNextEpisodePreload();
         if (!moved) { onRefresh(); return; }
         saveVodQueuePredecessor(cutover);
-        Episode next = getAdjacentEpisode(1);
+        Episode next = getAdjacentEpisode(mHistory != null && mHistory.isRevPlay() ? -1 : 1);
         Flag flag = getFlag();
         if (next == null || flag == null) return;
         mFlagAdapter.toggle(next);
@@ -2766,6 +2805,7 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
         PlaybackEventCollector.get().updateHistory(mHistory);
         PlaybackEventCollector.get().onStop(null);
         if (!Setting.isIncognito()) {
+            saveShortDramaEpisodeProgress(getEpisode(), cutover.predecessorPosition(), cutover.predecessorDuration());
             mHistory.setCreateTime(System.currentTimeMillis());
             saveHistorySnapshot(false);
         }
@@ -2773,7 +2813,7 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
 
     private void applyVodEpisodeQueue(com.github.moyingshi.osc.tv.playback.vod.VodEpisodeQueue.Cutover cutover) {
         Flag flag = getFlag();
-        Episode next = getAdjacentEpisode(1);
+        Episode next = getAdjacentEpisode(mHistory != null && mHistory.isRevPlay() ? -1 : 1);
         if (flag == null || next == null || mViewModel == null) {
             fallbackVodEpisodeQueue(cutover, true);
             return;
@@ -3223,7 +3263,7 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
                 return;
             }
         } else if (prepared == null) mViewModel.playerContent(getKey(), playFlag, episode.getUrl(), applyHistoryPlayerKernel());
-        else mViewModel.playerContent(getKey(), playFlag, episode.getUrl(), prepared);
+        else mViewModel.playerContent(getKey(), playFlag, episode.getUrl(), applyHistoryPlayerKernel(), prepared);
         mBinding.control.title.setSelected(true);
         updateHistory(episode);
         showProgress();
@@ -3615,6 +3655,8 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
     }
 
     private void setPlayer(Result result) {
+        boolean prepared = mVodEpisodeQueue.isApplying(result);
+        if (prepared && (service() == null || !player().isCurrentVodResult(result))) return;
         invalidateAutoDanmaku();
         if (result == null || isFinishing() || isDestroyed()) return;
         if (service() == null) {
@@ -3645,9 +3687,9 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
         if (SubtitleRestoreCoordinator.restore(mHistory, player(), result)) syncHistory();
         PlayerManager danmakuManager = player();
         String beforeTrace = danmakuManager.getPlaybackTraceId();
-        if (mVodEpisodeQueue.isApplying(result)) {
-            player().setMetadata(buildMetadata());
-            player().setDanmaku(Danmaku.empty());
+        if (prepared) {
+            danmakuManager.setMetadata(buildMetadata());
+            danmakuManager.applyPreparedVodDanmaku(result);
             searchAutoDanmaku(result, danmakuManager, com.github.moyingshi.osc.tv.player.PlaybackTrace.NONE);
             return;
         }
@@ -4383,7 +4425,7 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
     }
 
     private void checkNext() {
-        checkNext(true);
+        if (!advancePreparedNext()) checkNext(true);
     }
 
     private void checkNext(boolean notify) {
@@ -8976,10 +9018,6 @@ private void checkOrientation() {
         return view.getWidth() + "x" + view.getHeight();
     }
 
-    private void checkEnded(boolean notify) {
-        checkNext(notify);
-    }
-
     private void setTrackVisible() {
         mBinding.control.action.discMenu.setVisibility(hasDiscMenu() ? View.VISIBLE : View.GONE);
         updateDiscMenuTools();
@@ -11486,6 +11524,14 @@ private void onAudioQueue() {
 
 private void showAudioQueueSheet(String keyword) {
         showAudioQueueSheet(keyword, AUDIO_QUEUE_TAB_CURRENT, false);
+    }
+
+    private void checkEnded(boolean notify) {
+        if (mVodEpisodeQueue.hasExplicitRequest()) return;
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("audio-auto-next", "checkEnded notify=%s audioStage=%s adapter=%d", notify, mAudioStageVisible, mEpisodeAdapter.getItemCount());
+        if (showKaraokeResultIfNeeded(notify ? KARAOKE_RESULT_ACTION_NEXT : KARAOKE_RESULT_ACTION_NEXT_SILENT)) return;
+        if (mAudioStageVisible && playNextAudioPlaylistEntry()) return;
+        checkNext(notify);
     }
 
     private void showAudioQueueSheet(String keyword, int selectedTab, boolean focusSearch) {
