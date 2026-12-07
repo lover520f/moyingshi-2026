@@ -41,7 +41,8 @@ curl 佐证（本机出口，非手机网络，仅供参考）：
 - `HkEpisodeDryClassifier` 懒体解码（labels only）：另案。
 
 ## 验证
-- Node 移植测试：strip 解析（单头、多头 `&&`、无头块、`{` 无闭合、地址含 `?`）与 isVideoFormat
-  前后对照（带后缀 false → 去后缀 true）。
+- Node 移植测试：strip 解析（单头、多头 `&&`、无头块、`{` 无闭合、地址含 `?`）10/10 PASS；
+  isVideoFormat 对照：带后缀地址仍判视频格式（parse=0 直播毒地址），去后缀后同样 true——
+  证实失败机制是直链毒地址而非嗅探（见根因）。
 - CI beta 构建成功，tag 含 -beta，手机 arm64 包 SHA 与发布页一致。
 - 真机验收（主人）：点 01 应出画面；toast 应为 `懒解析OK→…m3u8 | 图:…`。
