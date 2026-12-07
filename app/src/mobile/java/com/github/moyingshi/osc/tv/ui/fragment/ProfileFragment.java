@@ -1,9 +1,13 @@
 package com.github.moyingshi.osc.tv.ui.fragment;
 
+import android.Manifest;
+import android.app.Activity;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
@@ -22,8 +26,12 @@ import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
+import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.viewbinding.ViewBinding;
 import androidx.viewpager2.widget.ViewPager2;
@@ -33,10 +41,20 @@ import com.github.moyingshi.osc.tv.App;
 import com.github.moyingshi.osc.tv.R;
 import com.github.moyingshi.osc.tv.bean.AiConfig;
 import com.github.moyingshi.osc.tv.bean.History;
+import com.github.moyingshi.osc.tv.bean.TmdbItem;
 import com.github.moyingshi.osc.tv.databinding.FragmentProfileBinding;
 import com.github.moyingshi.osc.tv.databinding.ItemProfileCardBinding;
 import com.github.moyingshi.osc.tv.following.Following;
 import com.github.moyingshi.osc.tv.following.FollowingAgenda;
+import com.github.moyingshi.osc.tv.following.FollowingIdentity;
+import com.github.moyingshi.osc.tv.following.FollowingPlaybackBridge;
+import com.github.moyingshi.osc.tv.following.FollowingReminderScheduler;
+import com.github.moyingshi.osc.tv.following.FollowingScheduler;
+import com.github.moyingshi.osc.tv.following.FollowingSettings;
+import com.github.moyingshi.osc.tv.following.FollowingSource;
+import com.github.moyingshi.osc.tv.following.FollowingStore;
+import com.github.moyingshi.osc.tv.following.FollowingUpdateCoordinator;
+import com.github.moyingshi.osc.tv.following.FollowingUpdatePolicy;
 import com.github.moyingshi.osc.tv.profile.ProfileCard;
 import com.github.moyingshi.osc.tv.profile.ProfileLayout;
 import com.github.moyingshi.osc.tv.profile.ProfileStats;
@@ -46,10 +64,14 @@ import com.github.moyingshi.osc.tv.ui.activity.FollowingActivity;
 import com.github.moyingshi.osc.tv.ui.activity.HistoryActivity;
 import com.github.moyingshi.osc.tv.ui.activity.HistoryResumeCoordinator;
 import com.github.moyingshi.osc.tv.ui.activity.KeepActivity;
+import com.github.moyingshi.osc.tv.ui.activity.TmdbDetailActivity;
+import com.github.moyingshi.osc.tv.ui.activity.VideoActivity;
 import com.github.moyingshi.osc.tv.ui.activity.ViewingReportActivity;
+import com.github.moyingshi.osc.tv.ui.adapter.FollowingAdapter;
 import com.github.moyingshi.osc.tv.utils.Notify;
 import com.github.moyingshi.osc.tv.viewing.ViewingReportRange;
 import com.github.moyingshi.osc.tv.ui.base.BaseFragment;
+import com.github.moyingshi.osc.tv.ui.custom.SpaceItemDecoration;
 import com.github.moyingshi.osc.tv.ui.custom.ProfileBarsChartView;
 import com.github.moyingshi.osc.tv.ui.custom.ProfileContributionView;
 import com.github.moyingshi.osc.tv.ui.custom.ProfileDotsChartView;
@@ -69,6 +91,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.TextStyle;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
@@ -92,6 +115,90 @@ public class ProfileFragment extends BaseFragment {
 
     private FragmentProfileBinding mBinding;
     private ProfileStats currentStats;
+
+    /** 追剧卡片排序：与日历页“全部”Tab 同款（FollowingActivity.LIST_ORDER / AGENDA_ORDER）。 */
+    private static final Comparator<Following> TRACKING_LIST_ORDER = Comparator
+            .comparing((Following item) -> !item.hasUpdate)
+            .thenComparing(Comparator.comparingInt((Following item) -> item.unwatchedCount).reversed())
+            .thenComparing(Comparator.comparingLong((Following item) -> item.updatedAt).reversed())
+            .thenComparing(Comparator.comparingLong((Following item) -> item.metadataUpdatedAt).reversed())
+            .thenComparing(Comparator.comparingLong((Following item) -> item.createdAt).reversed());
+    /** 时间轴排序：播出日升序（待定排最后），同日沿用 LIST_ORDER。 */
+    private static final Comparator<FollowingAdapter.Row> TRACKING_AGENDA_ORDER = Comparator
+            .comparingLong((FollowingAdapter.Row row) -> {
+                long day = FollowingAgenda.airDayStart(row.following);
+                return day == 0 ? Long.MAX_VALUE : day;
+            })
+            .thenComparing((FollowingAdapter.Row left, FollowingAdapter.Row right)
+                    -> TRACKING_LIST_ORDER.compare(left.following, right.following));
+
+    /** 提醒开关要开通知权限时暂存的追更身份，等权限结果回来再继续（与 FollowingActivity 同款流程）。 */
+    private String pendingNotifyIdentity;
+    private final ActivityResultLauncher<String> notificationPermission = registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(), granted -> {
+                if (pendingNotifyIdentity == null) return;
+                if (granted) {
+                    FollowingSettings.setNotificationsEnabled(true);
+                    String identityKey = pendingNotifyIdentity;
+                    FollowingPlaybackBridge.setNotifyEnabledAsync(identityKey, true, error -> {
+                        if (error == null) {
+                            Task.execute(() -> {
+                                Following item = FollowingStore.find(identityKey);
+                                Context context = getContext();
+                                if (item != null && context != null) FollowingReminderScheduler.schedule(context, item);
+                            });
+                        }
+                        load();
+                    });
+                    pendingNotifyIdentity = null;
+                    return;
+                }
+                pendingNotifyIdentity = null;
+                load();
+            });
+
+    /** 追剧卡片的八个操作：与日历页 FollowingActivity 同款行为（同一批底层调用），做完后重载我的页数据。 */
+    private final FollowingAdapter.Listener trackingListener = new FollowingAdapter.Listener() {
+        @Override
+        public void onOpenDetail(Following item, FollowingSource source) {
+            showFollowingDetail(item, source);
+        }
+
+        @Override
+        public void onContinue(Following item, FollowingSource source) {
+            continueFollowing(item, source);
+        }
+
+        @Override
+        public void onFollowNextSeason(Following item) {
+            followNextSeason(item);
+        }
+
+        @Override
+        public void onCheck(Following item) {
+            checkFollowing(item);
+        }
+
+        @Override
+        public void onRead(Following item) {
+            readFollowing(item);
+        }
+
+        @Override
+        public void onToggleNotify(Following item) {
+            toggleFollowingNotify(item);
+        }
+
+        @Override
+        public void onChangeSource(Following item) {
+            changeFollowingSource(item);
+        }
+
+        @Override
+        public void onDelete(Following item) {
+            deleteFollowing(item);
+        }
+    };
 
     /** 日期条选中日（默认今天）与条内控件，点选后只刷新条本身，不重载数据。 */
     private LocalDate selectedDate;
@@ -428,7 +535,7 @@ public class ProfileFragment extends BaseFragment {
         return Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate();
     }
 
-    // ---------- 追剧行（无卡片） ----------
+    // ---------- 追剧分组：默认展开，日历页同款剧卡 ----------
 
     private View buildTrackingSection(ProfileStats stats) {
         Context context = requireContext();
@@ -464,25 +571,295 @@ public class ProfileFragment extends BaseFragment {
         titleRow.addView(more);
         section.addView(titleRow);
 
-        TextView status = new TextView(context);
-        status.setTextSize(14);
-        status.setTextColor(secondaryColor());
-        status.setPadding(0, dp(4), 0, 0);
-        if (stats.followingCount == 0) {
-            status.setText(R.string.profile_tracking_empty);
-        } else if (stats.nextAiring != null) {
-            String airLine = FollowingAgenda.airLineText(context, stats.nextAiring);
-            status.setText(airLine != null
-                    ? getString(R.string.profile_tracking_next, stats.nextAiring.vodName, airLine)
-                    : getString(R.string.profile_tracking_waiting, stats.unwatchedTotal));
-        } else if (stats.unwatchedTotal > 0) {
-            status.setText(getString(R.string.profile_tracking_waiting, stats.unwatchedTotal));
+        if (stats.trackingRows == null || stats.trackingRows.isEmpty()) {
+            TextView status = new TextView(context);
+            status.setTextSize(14);
+            status.setTextColor(secondaryColor());
+            status.setPadding(0, dp(4), 0, 0);
+            if (stats.followingCount == 0) {
+                status.setText(R.string.profile_tracking_empty);
+            } else if (stats.nextAiring != null) {
+                String airLine = FollowingAgenda.airLineText(context, stats.nextAiring);
+                status.setText(airLine != null
+                        ? getString(R.string.profile_tracking_next, stats.nextAiring.vodName, airLine)
+                        : getString(R.string.profile_tracking_waiting, stats.unwatchedTotal));
+            } else if (stats.unwatchedTotal > 0) {
+                status.setText(getString(R.string.profile_tracking_waiting, stats.unwatchedTotal));
+            } else {
+                status.setText(R.string.profile_tracking_no_next);
+            }
+            section.addView(status);
         } else {
-            status.setText(R.string.profile_tracking_no_next);
+            // 展开：与日历页“全部”Tab 同款——同布局（FollowingAdapter + item_following）、
+            // 同排序（播出日升序、待定最后）、同分组头；卡片点按与五个按钮走同一套回调。
+            List<FollowingAdapter.Row> rows = new ArrayList<>(stats.trackingRows);
+            rows.sort(TRACKING_AGENDA_ORDER);
+            RecyclerView recycler = new RecyclerView(context);
+            recycler.setLayoutManager(new LinearLayoutManager(context));
+            recycler.addItemDecoration(new SpaceItemDecoration(1, 8));
+            recycler.setNestedScrollingEnabled(false);
+            recycler.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            FollowingAdapter adapter = new FollowingAdapter(trackingListener);
+            recycler.setAdapter(adapter);
+            adapter.setItems(withTrackingHeaders(rows));
+            section.addView(recycler);
         }
-        section.addView(status);
         section.setOnClickListener(v -> FollowingActivity.start(requireActivity()));
         return section;
+    }
+
+    /** 按播出日分组插时间轴头；待定组（无播出日）排最后（与 FollowingActivity.withHeaders 同款）。 */
+    private List<Object> withTrackingHeaders(List<FollowingAdapter.Row> rows) {
+        List<Object> display = new ArrayList<>();
+        Long currentDay = null;
+        List<FollowingAdapter.Row> group = new ArrayList<>();
+        for (FollowingAdapter.Row row : rows) {
+            long day = FollowingAgenda.airDayStart(row.following);
+            if (currentDay == null || day != currentDay) {
+                flushTrackingHeader(display, group, currentDay);
+                currentDay = day;
+                group = new ArrayList<>();
+            }
+            group.add(row);
+        }
+        flushTrackingHeader(display, group, currentDay);
+        return display;
+    }
+
+    private void flushTrackingHeader(List<Object> display, List<FollowingAdapter.Row> group, Long day) {
+        if (group.isEmpty() || day == null) return;
+        display.add(new FollowingAdapter.Header(day, trackingHeaderLabel(day), group.size()));
+        display.addAll(group);
+        group.clear();
+    }
+
+    private String trackingHeaderLabel(long dayStart) {
+        if (dayStart <= 0) return getString(R.string.following_agenda_header_unscheduled);
+        String date = FollowingAgenda.shortDate(dayStart);
+        LocalDate today = FollowingAgenda.today();
+        if (dayStart == FollowingAgenda.dayStartMillis(today)) {
+            return getString(R.string.following_agenda_header_today, date);
+        }
+        if (dayStart == FollowingAgenda.dayStartMillis(today.plusDays(1))) {
+            return getString(R.string.following_agenda_header_tomorrow, date);
+        }
+        String[] weekdays = getResources().getStringArray(R.array.following_weekdays);
+        int weekday = FollowingAgenda.weekdayOf(dayStart);
+        String week = weekday >= 1 && weekday <= weekdays.length ? weekdays[weekday - 1] : "";
+        return getString(R.string.following_agenda_header_date, date, week);
+    }
+
+    // ---------- 追剧卡片操作（与 FollowingActivity 同款行为） ----------
+
+    private void showFollowingDetail(Following item, FollowingSource source) {
+        if (item == null) return;
+        StringBuilder message = new StringBuilder();
+        int released = FollowingUpdatePolicy.releasedEpisode(item);
+        message.append(released > 0 ? getString(R.string.following_official, released) : getString(R.string.following_official_unknown));
+        String airLine = FollowingAgenda.airLineText(requireContext(), item);
+        if (airLine != null) message.append('\n').append(airLine);
+        message.append('\n');
+        message.append(source != null && source.playableEpisode > 0
+                ? getString(R.string.following_source, source.playableEpisode)
+                : getString(FollowingUpdateCoordinator.sourceCheckFailed(item.lastError)
+                        ? R.string.following_source_failed : R.string.following_source_unknown));
+        message.append('\n');
+        message.append(item.watchedEpisode > 0 ? getString(R.string.following_watched, item.watchedEpisode) : getString(R.string.following_watched_unknown));
+        if (item.unwatchedCount > 0) message.append('\n').append(getString(R.string.following_unwatched, item.unwatchedCount));
+        else if (released > 0) message.append('\n').append(getString(R.string.following_unwatched_none));
+        if (item.lastError != null && !item.lastError.isBlank()) message.append('\n').append(item.lastError);
+        String[] actions = new String[]{
+                getString(R.string.following_continue),
+                getString(R.string.following_check),
+                getString(R.string.following_read),
+                getString(R.string.following_change_source),
+                getString(R.string.following_cancel)
+        };
+        new WebHtvAlertDialogBuilder(requireActivity())
+                .setTitle(item.vodName)
+                .setMessage(message)
+                .setNegativeButton(R.string.dialog_close, null)
+                .setItems(actions, (dialog, which) -> {
+                    if (which == 0) continueFollowing(item, source);
+                    else if (which == 1) checkFollowing(item);
+                    else if (which == 2) readFollowing(item);
+                    else if (which == 3) changeFollowingSource(item);
+                    else if (which == 4) deleteFollowing(item);
+                })
+                .show();
+    }
+
+    private void continueFollowing(Following item, FollowingSource source) {
+        if (item == null) return;
+        Task.execute(() -> {
+            FollowingStore.reconcile(item);
+            History history = FollowingStore.historyFor(item, source);
+            App.post(() -> {
+                Activity activity = getActivity();
+                if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+                if (history != null) {
+                    VideoActivity.startFromFollowingHistory(activity, history);
+                    return;
+                }
+                FollowingSource target = preferredFollowingSource(item, source);
+                if (target == null || TextUtils.isEmpty(target.siteKey) || TextUtils.isEmpty(target.vodId)) {
+                    Notify.show(R.string.following_check_failed);
+                    return;
+                }
+                TmdbItem tmdb = item.tmdbId > 0 ? new TmdbItem(item.tmdbId, item.mediaType, item.vodName,
+                        "", "", item.vodPic, "", "", 0.0) : null;
+                TmdbDetailActivity.start(activity, target.siteKey, target.vodId, item.vodName, item.vodPic, "", tmdb, Setting.getDetailOpenMode());
+            });
+        });
+    }
+
+    private void followNextSeason(Following item) {
+        if (item == null || item.latestReleasedSeason <= item.trackedSeason || TextUtils.isEmpty(item.seriesKey)) return;
+        String identityKey = FollowingIdentity.identityKey(item.seriesKey, item.latestReleasedSeason);
+        long now = System.currentTimeMillis();
+        Task.execute(() -> {
+            if (FollowingStore.find(identityKey) != null) {
+                App.post(() -> {
+                    Activity activity = getActivity();
+                    if (activity != null) FollowingActivity.start(activity, identityKey);
+                });
+                return;
+            }
+            Following next = item.copy();
+            next.identityKey = identityKey;
+            next.trackedSeason = item.latestReleasedSeason;
+            next.trackedEpisode = 0;
+            next.watchedSeason = item.latestReleasedSeason;
+            next.watchedEpisode = 0;
+            next.position = 0;
+            next.duration = 0;
+            next.latestReleasedSeason = item.latestReleasedSeason;
+            next.latestReleasedEpisode = 0;
+            next.seasonTotalEpisodes = 0;
+            next.seasonReleasedEpisodes = 0;
+            next.nextAirSeason = item.nextAirSeason == next.trackedSeason ? item.nextAirSeason : 0;
+            next.nextAirEpisode = item.nextAirSeason == next.trackedSeason ? item.nextAirEpisode : 0;
+            next.nextAirAt = item.nextAirSeason == next.trackedSeason ? item.nextAirAt : 0;
+            next.readWatermarkEpisode = 0;
+            next.lastNotifiedEpisode = 0;
+            next.lastNotifiedAt = 0;
+            next.lastObservedEpisode = 0;
+            next.hasUpdate = false;
+            next.unwatchedCount = 0;
+            next.failureCount = 0;
+            next.lastError = "";
+            next.createdAt = now;
+            next.updatedAt = now;
+            next.nextCheckAt = now;
+            FollowingSource source = FollowingStore.preferredSource(item.identityKey);
+            if (source != null) {
+                source = source.copy();
+                source.followingKey = identityKey;
+                source.playableSeason = next.trackedSeason;
+                source.playableEpisode = 0;
+                source.playableCount = 0;
+                source.lastProbeAt = 0;
+                source.lastError = "";
+            }
+            if (source == null) {
+                source = new FollowingSource();
+                source.followingKey = identityKey;
+                source.cid = next.cid;
+                source.siteKey = next.siteKey;
+                source.vodId = next.vodId;
+                source.vodName = next.vodName;
+                source.vodPic = next.vodPic;
+                source.preferred = true;
+            }
+            try {
+                FollowingStore.saveNew(next, source);
+                App.post(() -> {
+                    Activity activity = getActivity();
+                    if (activity == null) return;
+                    FollowingScheduler.enqueueDueNow(activity);
+                    Notify.show(R.string.following_added);
+                    load();
+                });
+            } catch (Throwable error) {
+                App.post(() -> Notify.show(error.getMessage()));
+            }
+        });
+    }
+
+    private void checkFollowing(Following item) {
+        if (item == null) return;
+        Task.execute(() -> {
+            boolean success = new FollowingUpdateCoordinator().checkNow(item.identityKey, true);
+            App.post(() -> {
+                Notify.show(success ? R.string.following_check_done : R.string.following_check_failed);
+                load();
+            });
+        });
+    }
+
+    private void readFollowing(Following item) {
+        if (item == null || TextUtils.isEmpty(item.identityKey)) return;
+        FollowingPlaybackBridge.markReadAllAsync(List.of(item.identityKey), error -> load());
+    }
+
+    private void toggleFollowingNotify(Following item) {
+        if (item == null) return;
+        boolean enabled = !item.notifyEnabled;
+        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            pendingNotifyIdentity = item.identityKey;
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS);
+            return;
+        }
+        if (enabled) FollowingSettings.setNotificationsEnabled(true);
+        FollowingPlaybackBridge.setNotifyEnabledAsync(item.identityKey, enabled, error -> {
+            if (error == null) {
+                // 内存里的开关先翻过来再排提醒，调度器读到的是新值。
+                item.notifyEnabled = enabled;
+                Context context = getContext();
+                if (context != null) FollowingReminderScheduler.schedule(context, item);
+            }
+            load();
+        });
+    }
+
+    private void changeFollowingSource(Following item) {
+        if (item == null) return;
+        try {
+            Class<?> type = Class.forName("com.github.moyingshi.osc.tv.ui.activity.SearchActivity");
+            type.getMethod("start", Activity.class, String.class).invoke(null, requireActivity(), item.vodName);
+        } catch (Throwable error) {
+            Notify.show(error.getMessage());
+        }
+    }
+
+    private void deleteFollowing(Following item) {
+        if (item == null) return;
+        Activity activity = requireActivity();
+        new WebHtvAlertDialogBuilder(activity, R.style.Theme_WebHTV_Dialog)
+                .setTitle(R.string.following_delete_title)
+                .setMessage(R.string.following_delete_message)
+                .setNegativeButton(R.string.dialog_negative, null)
+                .setPositiveButton(R.string.following_cancel, (dialog, which) -> {
+                    FollowingScheduler.cancelNext(activity, item.identityKey);
+                    FollowingReminderScheduler.cancel(activity, item.identityKey);
+                    FollowingPlaybackBridge.deleteAsync(item.identityKey, error -> load());
+                })
+                .show();
+    }
+
+    private FollowingSource preferredFollowingSource(Following item, FollowingSource source) {
+        if (source != null) return source;
+        FollowingSource target = new FollowingSource();
+        target.followingKey = item.identityKey;
+        target.cid = item.cid;
+        target.siteKey = item.siteKey;
+        target.vodId = item.vodId;
+        target.vodName = item.vodName;
+        target.vodPic = item.vodPic;
+        target.preferred = true;
+        return target;
     }
 
     // ---------- 总览：今天 / 本周观看 / 最近7天三页横滑 ----------
