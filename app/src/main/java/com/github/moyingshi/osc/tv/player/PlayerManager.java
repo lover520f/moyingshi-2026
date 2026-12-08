@@ -1539,6 +1539,7 @@ public class PlayerManager implements ParseCallback {
     }
 
     public void setSub(Sub sub) {
+        if (sub == null || sub.isEmpty()) return;
         setSub(sub, false);
     }
 
@@ -1551,7 +1552,7 @@ public class PlayerManager implements ParseCallback {
      * 语言标签不合法或残留的禁用轨都会让选轨落空，界面却已经提示「已匹配」。
      */
     public void setSub(Sub sub, boolean expectSelected) {
-        if (sub == null || spec == null) {
+        if (sub == null || sub.isEmpty() || spec == null) {
             if (expectSelected) notifySubtitleApplyResult(false);
             return;
         }
