@@ -25,6 +25,7 @@ import com.github.moyingshi.osc.tv.utils.ResUtil;
 import com.github.moyingshi.osc.tv.utils.Sniffer;
 import com.github.moyingshi.osc.tv.utils.VodDetailCache;
 import com.github.moyingshi.osc.tv.web.WebHomeInlineVodStore;
+import com.github.catvod.Proxy;
 import com.github.catvod.crawler.Spider;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.net.OkHttp;
@@ -33,6 +34,8 @@ import com.github.catvod.utils.Util;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -395,9 +398,23 @@ public class SiteApi {
         // 要的就是本站 Referer）；已有 UA 时不覆盖。Exo 侧 MediaSourceFactory.applyHeaders
         // 会把 User-Agent 取出设为 setUserAgent，其余头进默认请求头。
         putBrowserUserAgent(headers);
+        // #48：带头块的 m3u8（海阔直链）走本地清单代理：清单改由应用自己的 OkHttp
+        //（浏览器 UA + 站点 Referer）取下来、相对分片转绝对、再喂给 ExoPlayer；
+        // 分片仍经本代理转发（头一致）。这是海阔原版的做法（本地 AndServer
+        // /clearM3u8），与 Exo 直接取清单只差取清单这一层。无头块或非 m3u8 不动。
+        // 本地代理地址不嗅探（parse=0）：它是本机服务，返回的就是清单。
+        String playUrl = cleanUrl;
+        int parse = shouldSniffPushUrl(cleanUrl) ? 1 : 0;
+        if (!cleanUrl.equals(url) && isM3u8Url(cleanUrl)) {
+            String proxyUrl = toLocalM3u8Proxy(cleanUrl, headers);
+            if (proxyUrl != null) {
+                playUrl = proxyUrl;
+                parse = 0;
+            }
+        }
         Result result = new Result();
-        result.setUrl(cleanUrl);
-        result.setParse(shouldSniffPushUrl(cleanUrl) ? 1 : 0);
+        result.setUrl(playUrl);
+        result.setParse(parse);
         result.setFlag(flag);
         if (!headers.isEmpty()) result.setHeader(headers);
         result.setUrl(source.fetch(result, playerType));
@@ -434,6 +451,38 @@ public class SiteApi {
             if ("User-Agent".equalsIgnoreCase(key)) return;
         }
         headers.put("User-Agent", BROWSER_UA);
+    }
+
+    // #48：m3u8 直链走本地清单代理（M3u8.java），头随参数带过去；Nano 未启动时返回 null 走直连。
+    private static String toLocalM3u8Proxy(String cleanUrl, Map<String, String> headers) {
+        int port = Proxy.getPort();
+        if (port <= 0) return null;
+        StringBuilder sb = new StringBuilder("http://127.0.0.1:")
+                .append(port)
+                .append("/m3u8?url=").append(URLEncoder.encode(cleanUrl, StandardCharsets.UTF_8));
+        String ua = headerValue(headers, "User-Agent");
+        String referer = headerValue(headers, "Referer");
+        if (ua != null) sb.append("&ua=").append(URLEncoder.encode(ua, StandardCharsets.UTF_8));
+        if (referer != null) sb.append("&referer=").append(URLEncoder.encode(referer, StandardCharsets.UTF_8));
+        return sb.toString();
+    }
+
+    private static String headerValue(Map<String, String> headers, String name) {
+        if (headers == null) return null;
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            if (name.equalsIgnoreCase(e.getKey())) return e.getValue();
+        }
+        return null;
+    }
+
+    private static boolean isM3u8Url(String url) {
+        if (url == null) return false;
+        String lower = url.toLowerCase(java.util.Locale.US);
+        int cut = lower.indexOf('?');
+        if (cut >= 0) lower = lower.substring(0, cut);
+        int hash = lower.indexOf('#');
+        if (hash >= 0) lower = lower.substring(0, hash);
+        return lower.endsWith(".m3u8") || lower.endsWith(".m3u");
     }
 
     private static Result pushDetail(@NonNull String id, PushParser.Parsed push) throws Exception {
