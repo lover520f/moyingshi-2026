@@ -376,6 +376,7 @@ public class SiteApi {
                         : site.recent().spider().playerContent(flag, requestId, VodConfig.get().getFlags());
                 SpiderDebug.log("player", playerContent);
                 Result result = Result.fromJson(playerContent);
+                if (!result.getList().isEmpty() && result.getList().get(0) != null) result.getList().get(0).setFlags();
                 PlaybackInputDiagnostics.source(result, usePrepared ? PlaybackInputDiagnostics.Branch.PREPARED_SPIDER : PlaybackInputDiagnostics.Branch.SPIDER);
                 if (shouldFallbackPushSiteResult(key, result)) {
                     fallbackReason = result == null ? "" : result.getMsg();
@@ -405,6 +406,7 @@ public class SiteApi {
                 String playerContent = usePrepared ? prepared.raw() : call(site, typeFourPlayerParams(flag, requestId));
                 SpiderDebug.log("player", playerContent);
                 Result result = Result.fromJson(playerContent);
+                if (!result.getList().isEmpty() && result.getList().get(0) != null) result.getList().get(0).setFlags();
                 PlaybackInputDiagnostics.source(result, usePrepared ? PlaybackInputDiagnostics.Branch.PREPARED_API : PlaybackInputDiagnostics.Branch.API);
                 if (shouldFallbackPushSiteResult(key, result)) {
                     fallbackReason = result == null ? "" : result.getMsg();
