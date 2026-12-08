@@ -269,6 +269,7 @@ public class Flag implements Parcelable, Diffable<Flag> {
     public void mergeEpisodes(List<Episode> items, boolean rev) {
         if (items == null || items.isEmpty()) return;
         if (items == getEpisodes()) return;
+        Episode selected = isPositionValid() ? getEpisodes().get(getPosition()) : null;
         IdentityHashMap<Episode, Episode> byIdentity = new IdentityHashMap<>();
         Map<String, Episode> byUrl = new HashMap<>();
         Map<Episode, Episode> byValue = new HashMap<>();
@@ -291,6 +292,11 @@ public class Flag implements Parcelable, Diffable<Flag> {
                 continue;
             }
             toAdd.add(item);
+            // 同批内去重：后到的重复项并入已收录的待加项，不再追加一份（与上游 checkMerge 的行为一致）。
+            byIdentity.put(item, item);
+            byValue.putIfAbsent(item, item);
+            if (item != null && !TextUtils.isEmpty(item.getUrl())) byUrl.putIfAbsent(item.getUrl(), item);
+            if (item != null && TextUtils.isEmpty(item.getUrl())) byName.putIfAbsent(item.getName(), item);
         }
         if (!toAdd.isEmpty()) {
             if (rev) {
@@ -300,6 +306,8 @@ public class Flag implements Parcelable, Diffable<Flag> {
                 getEpisodes().addAll(toAdd);
             }
         }
+        if (selected != null) setPosition(indexOf(selected));
+        else if (isPositionValid()) setPosition(-1);
     }
 
     private void mergeEpisode(Episode target, Episode source) {
