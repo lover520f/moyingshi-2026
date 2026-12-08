@@ -406,6 +406,11 @@ public class SiteApi {
         String playUrl = cleanUrl;
         int parse = shouldSniffPushUrl(cleanUrl) ? 1 : 0;
         if (!cleanUrl.equals(url) && isM3u8Url(cleanUrl)) {
+            // #49：代理模式下不发 Referer。浏览器对照：同一条 ffzy 链在手机浏览器
+            //（Chrome UA、无 Referer）能播；#48（UA + Referer + 清洗 + 分片重代理）
+            // 仍 0 KB/s / 网络读取失败。本版把能去掉的都去掉：不发 Referer、不清洗、
+            // 分片直连 CDN，只留浏览器 UA。分片直连后 Exo 的分片请求也只带 UA。
+            removeHeader(headers, "Referer");
             String proxyUrl = toLocalM3u8Proxy(cleanUrl, headers);
             if (proxyUrl != null) {
                 playUrl = proxyUrl;
@@ -453,13 +458,15 @@ public class SiteApi {
         headers.put("User-Agent", BROWSER_UA);
     }
 
-    // #48：m3u8 直链走本地清单代理（M3u8.java），头随参数带过去；Nano 未启动时返回 null 走直连。
+    // #48/#49：m3u8 直链走本地清单代理（M3u8.java），头随参数带过去；Nano 未启动时返回 null 走直连。
+    // #49：再加 raw=1（不清洗、分片直连 CDN，见 M3u8.java）；Referer 由调用方在进代理前去掉。
     private static String toLocalM3u8Proxy(String cleanUrl, Map<String, String> headers) {
         int port = Proxy.getPort();
         if (port <= 0) return null;
         StringBuilder sb = new StringBuilder("http://127.0.0.1:")
                 .append(port)
-                .append("/m3u8?url=").append(URLEncoder.encode(cleanUrl, StandardCharsets.UTF_8));
+                .append("/m3u8?url=").append(URLEncoder.encode(cleanUrl, StandardCharsets.UTF_8))
+                .append("&raw=1");
         String ua = headerValue(headers, "User-Agent");
         String referer = headerValue(headers, "Referer");
         if (ua != null) sb.append("&ua=").append(URLEncoder.encode(ua, StandardCharsets.UTF_8));
@@ -473,6 +480,15 @@ public class SiteApi {
             if (name.equalsIgnoreCase(e.getKey())) return e.getValue();
         }
         return null;
+    }
+
+    private static void removeHeader(Map<String, String> headers, String name) {
+        if (headers == null) return;
+        String found = null;
+        for (String key : headers.keySet()) {
+            if (name.equalsIgnoreCase(key)) { found = key; break; }
+        }
+        if (found != null) headers.remove(found);
     }
 
     private static boolean isM3u8Url(String url) {
