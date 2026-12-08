@@ -102,6 +102,7 @@ public class M3u8 implements Process {
             // #49：raw 时不清洗（浏览器不清洗；#48 与 Exo 共用清洗器仍失败，清洗器是嫌疑之一），
             // 直接用原始清单；分片也不重代理，见 rewrite()。
             String manifest = text;
+            HlsAdblockPipeline.Outcome clean = null;
             if (!raw) {
                 List<HlsManifestCleaner.Rule> rules = List.of();
                 boolean legacyFallback = false;
@@ -109,7 +110,7 @@ public class M3u8 implements Process {
                     rules = hlsRules();
                     legacyFallback = HlsRuleConfig.isLegacyFallbackEnabled();
                 }
-                HlsAdblockPipeline.Outcome clean = Setting.isAdblock()
+                clean = Setting.isAdblock()
                         ? HlsAdblockPipeline.apply(upstream.request().url().toString(), text, rules, legacyFallback)
                         : new HlsAdblockPipeline.Outcome(text, false, false, 0, 0);
                 recordAndNotify(upstream.request().url(), clean);
@@ -118,7 +119,11 @@ public class M3u8 implements Process {
             String rewritten = rewrite(upstream.request().url(), manifest, ua, referer, raw);
             byte[] bytes = rewritten.getBytes(StandardCharsets.UTF_8);
             SpiderDebug.log(TAG, "playlist bytes=%s rewritten=%s removed=%s structured=%s legacy=%s url=%s",
-                    text.length(), bytes.length, clean.removedSegments(), clean.structured(), clean.legacy(), shortUrl(upstream.request().url().toString()));
+                    text.length(), bytes.length,
+                    clean == null ? 0 : clean.removedSegments(),
+                    clean == null ? false : clean.structured(),
+                    clean == null ? false : clean.legacy(),
+                    shortUrl(upstream.request().url().toString()));
             return noCache(NanoHTTPD.newFixedLengthResponse(Response.Status.OK, MIME_M3U8, new ByteArrayInputStream(bytes), bytes.length));
         }
     }
