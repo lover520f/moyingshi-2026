@@ -331,6 +331,8 @@ private String mLyricsLastSearchKeyword;
 private String mLyricsSelectedResultKey;
 private String mDetailLyrics;
 private String mInlineLyrics;
+private final com.github.moyingshi.osc.tv.playback.vod.VodArtworkState mVodArtworkState = new com.github.moyingshi.osc.tv.playback.vod.VodArtworkState();
+private long mArtworkRequestGeneration;
 private String mPlaybackEpisodeKey;
 private String mPlaybackFlagKey = "";
 private String mArtworkRequestOwner;
@@ -3080,17 +3082,26 @@ private boolean runtimeSourceOnly;
         if (target == null) {
             mVodEpisodeQueue.cancel();
             String reason = nextEpisodePreloadBlockReason();
-            mNextEpisodePreload.reportBlocked(reason == null ? "no_adjacent" : reason);
+            if (reason == null) reason = "no_adjacent";
+            var owner = player();
+            mNextEpisodePreload.traceScheduler(reason, owner != null && owner.isMpv());
+            mNextEpisodePreload.reportBlocked(reason);
             return;
         }
         var owner = player();
         var nativePlayer = owner.getPlayer();
         long now = android.os.SystemClock.elapsedRealtime();
-        if (mVodEpisodeQueue.isRefused(target)) { resetNextEpisodePreload(); return; }
+        if (mVodEpisodeQueue.isRefused(target)) {
+            mNextEpisodePreload.traceScheduler("queue_previously_refused", owner.isMpv());
+            resetNextEpisodePreload();
+            return;
+        }
         if (mVodEpisodeQueue.hasExplicitRequest()) {
+            mNextEpisodePreload.traceScheduler("explicit_request", owner.isMpv());
             mVodEpisodeQueue.offer(owner, target, null, null);
             return;
         }
+        mNextEpisodePreload.traceScheduler("tick", owner.isMpv());
         boolean queueAllowed = mHistory.getEnding() <= 0 && PlayerSetting.isAutoPlay();
         mNextEpisodePreload.tick(nativePlayer, target, now, queueAllowed, owner.isMpv(),
                 owner.hasRenderedVodFrame(), owner.takeNextEpisodeSeekPending());
@@ -3156,6 +3167,8 @@ private boolean runtimeSourceOnly;
     }
 
     private void invalidateVodRequests() {
+        mVodArtworkState.clear();
+        mArtworkRequestGeneration++;
         resetNextEpisodePreload();
         mPendingDetail = null;
         mPendingPlayer = null;
@@ -3512,14 +3525,25 @@ private boolean runtimeSourceOnly;
     }
 
     private void setText(Vod item) {
-        mBinding.content.setTag(item.getContent());
-        setDetailLyrics(item.getContent());
-        setText(mBinding.year, R.string.detail_year, item.getYear());
-        setText(mBinding.area, R.string.detail_area, item.getArea());
-        setText(mBinding.type, R.string.detail_type, item.getTypeName());
+        setText(item, false);
+    }
+
+    private void setText(Vod item, boolean partial) {
+        if (!partial || !item.getContent().isEmpty()) mBinding.content.setTag(item.getContent());
+        if (!partial) setDetailLyrics(item.getContent());
+        else {
+            String lyrics = getTimedLyrics(item.getContent());
+            if (!TextUtils.isEmpty(lyrics)) {
+                mDetailLyrics = lyrics;
+                if (!isAudioQueueEpisode(getPlaybackEpisode())) mInlineLyrics = lyrics;
+            }
+        }
+        if (!partial || !item.getYear().isEmpty()) setText(mBinding.year, R.string.detail_year, item.getYear());
+        if (!partial || !item.getArea().isEmpty()) setText(mBinding.area, R.string.detail_area, item.getArea());
+        if (!partial || !item.getTypeName().isEmpty()) setText(mBinding.type, R.string.detail_type, item.getTypeName());
         setText(mBinding.site, R.string.detail_site, getSite().getDisplayName());
-        setText(mBinding.director, R.string.detail_director, item.getDirector());
-        setText(mBinding.actor, R.string.detail_actor, item.getActor());
+        if (!partial || !item.getDirector().isEmpty()) setText(mBinding.director, R.string.detail_director, item.getDirector());
+        if (!partial || !item.getActor().isEmpty()) setText(mBinding.actor, R.string.detail_actor, item.getActor());
         setText(mBinding.remark, 0, item.getRemarks());
         // TMDB 模式下简介区由 applyTmdbDetailFields() 按富集结果接管，此处只喂影视原生，
         // 否则站源简介会先上屏、TMDB 到达后再换一次，产生用户可见的文本闪动。
@@ -3640,6 +3664,7 @@ private boolean runtimeSourceOnly;
         String playFlag = getEpisodePlayFlag(flag, episode);
         String previousEpisodeKey = Objects.toString(mPlaybackEpisodeKey, "");
         mPlaybackEpisodeKey = audioQueueEpisodeKey(episode);
+        mVodArtworkState.clear();
         mSkipKaraokeTrackAutoLoad = isMusicLike() && !TextUtils.isEmpty(previousEpisodeKey) && !TextUtils.equals(previousEpisodeKey, mPlaybackEpisodeKey);
         mInlineLyrics = getEpisodeInlineLyrics(episode);
         applyPlaybackArtwork(episode);
@@ -3756,12 +3781,13 @@ private boolean runtimeSourceOnly;
             return;
         }
         mAppliedPlayerResult = result;
+        com.github.moyingshi.osc.tv.playback.vod.VodPlaybackController.applyPlaybackDetails(result, this::updatePlaybackDetails);
         mQualityAdapter.addAll(result);
         mQualityAdapter.setPosition(mQualityAdapter.getPosition());
         setUseParse(result.shouldUseParse());
         setQualityVisible(result.getUrl().isMulti());
-        if (result.hasArtwork() && !shouldKeepPushArtwork()) setArtwork(result.getArtwork());
-        else applyPlaybackArtwork(getPlaybackEpisode());
+        mVodArtworkState.set(mPlaybackEpisodeKey, shouldKeepPushArtwork() ? "" : result.getArtwork());
+        applyPlaybackArtwork(getPlaybackEpisode());
         if (result.hasDesc()) {
             mBinding.content.setTag(result.getDesc());
             setPlaybackLyrics(result.getDesc());
@@ -6236,7 +6262,8 @@ private boolean runtimeSourceOnly;
 
     private void setArtwork(String url) {
         if (mHistory != null) mHistory.setVodPic(url);
-        loadArtwork(url);
+        if (mHistory == null || TextUtils.isEmpty(mPlaybackEpisodeKey) || mEpisodeAdapter == null || mEpisodeAdapter.getItemCount() == 0) loadArtwork(url);
+        else applyPlaybackArtwork(getPlaybackEpisode());
         setContextWall(getContextWall());
         updateEpisodeFallbackStillUrl();
     }
@@ -6251,6 +6278,7 @@ private boolean runtimeSourceOnly;
     }
 
     private void loadArtwork(String url, String owner) {
+        long generation = ++mArtworkRequestGeneration;
         mArtworkRequestOwner = owner;
         String colorKey = Objects.toString(owner, "") + "|" + Objects.toString(url, "");
         if (TextUtils.isEmpty(url)) {
@@ -6264,7 +6292,7 @@ private boolean runtimeSourceOnly;
         ImgUtil.load(this, url, size, size, new CustomTarget<>() {
             @Override
             public void onResourceReady(@NonNull Drawable resource, @Nullable Transition<? super Drawable> transition) {
-                if (!TextUtils.equals(mArtworkRequestOwner, owner)) return;
+                if (generation != mArtworkRequestGeneration || !TextUtils.equals(mArtworkRequestOwner, owner)) return;
                 mBinding.exo.setDefaultArtwork(resource);
                 mBinding.audioCover.setImageDrawable(resource);
                 scheduleAudioArtworkColorUpdate(owner, colorKey, resource);
@@ -6272,7 +6300,7 @@ private boolean runtimeSourceOnly;
 
             @Override
             public void onLoadFailed(@Nullable Drawable errorDrawable) {
-                if (!TextUtils.equals(mArtworkRequestOwner, owner)) return;
+                if (generation != mArtworkRequestGeneration || !TextUtils.equals(mArtworkRequestOwner, owner)) return;
                 mBinding.exo.setDefaultArtwork(errorDrawable);
                 if (errorDrawable == null) mBinding.audioCover.setImageResource(R.drawable.artwork);
                 else mBinding.audioCover.setImageDrawable(errorDrawable);
@@ -6872,11 +6900,22 @@ private boolean runtimeSourceOnly;
         mBinding.following.setText(followed ? R.string.following_added : R.string.following_add);
     }
 
+    private void updatePlaybackDetails(Vod item) {
+        if (mHistory != null) updateVod(item, true);
+    }
+
     private void updateVod(Vod item) {
-        mSourceEpisodeSeasonCache.clear();
-        mVod = item;
-        boolean id = !item.getId().isEmpty();
-        boolean pic = !item.getPic().isEmpty();
+        updateVod(item, false);
+    }
+
+    private void updateVod(Vod item, boolean partial) {
+        // 部分更新只合并不改变身份的详情字段：不替换当前详情载体 mVod、不碰 id/历史 key。
+        if (!partial) {
+            mSourceEpisodeSeasonCache.clear();
+            mVod = item;
+        }
+        boolean id = !partial && !item.getId().isEmpty();
+        boolean pic = !item.getPic().isEmpty() && (!partial || !shouldKeepPushArtwork());
         boolean name = !item.getName().isEmpty();
         boolean keyChanged = false;
         if (id) {
@@ -6909,7 +6948,7 @@ private boolean runtimeSourceOnly;
         if (id) updateNavigationKey();
         if (name) setPartAdapter();
         PlaybackEventCollector.get().updateHistory(mHistory);
-        setText(item);
+        setText(item, partial);
         if (shouldUseTmdbLayout()) suppressTmdbNativeTextFields();
     }
 
@@ -9121,9 +9160,10 @@ private boolean runtimeSourceOnly;
 
     private MediaMetadata buildMetadata() {
         String title = mHistory.getVodName();
-        String episode = getEpisode().getName();
-        boolean empty = episode.isEmpty() || title.equals(episode);
-        String artist = empty ? "" : episode;
+        Episode episode = getPlaybackEpisode();
+        String episodeName = episode == null ? "" : episode.getName();
+        boolean empty = episodeName.isEmpty() || title.equals(episodeName);
+        String artist = empty ? "" : episodeName;
         return PlayerManager.buildMetadata(title, artist, mHistory.getVodPic());
     }
 
@@ -12005,8 +12045,9 @@ private void updateAudioArtworkColor(String key, @Nullable Drawable drawable) {
     }
 
 private void scheduleAudioArtworkColorUpdate(String owner, String key, @Nullable Drawable drawable) {
+        long generation = mArtworkRequestGeneration;
         App.post(() -> {
-            if (!TextUtils.equals(mArtworkRequestOwner, owner)) return;
+            if (generation != mArtworkRequestGeneration || !TextUtils.equals(mArtworkRequestOwner, owner)) return;
             updateAudioArtworkColor(key, drawable);
         }, 180);
     }
@@ -12105,7 +12146,7 @@ private String getAudioStageArtist(String title) {
 private String getEpisodeArtwork(Episode episode) {
         String queuedPic = mAudioQueuePics.get(audioQueueEpisodeKey(episode));
         if (!TextUtils.isEmpty(queuedPic)) return queuedPic;
-        return mHistory == null ? "" : mHistory.getVodPic();
+        return mVodArtworkState.get(audioQueueEpisodeKey(episode), mHistory == null ? "" : mHistory.getVodPic());
     }
 
 private Episode getPlaybackEpisode() {
