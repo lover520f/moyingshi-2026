@@ -43,6 +43,7 @@ import androidx.media3.common.util.UnstableApi;
 import com.github.moyingshi.osc.tv.BuildConfig;
 import com.github.moyingshi.osc.tv.player.AudioPlaybackDiagnostics;
 import com.github.moyingshi.osc.tv.player.PlaybackAutoContext;
+import com.github.moyingshi.osc.tv.player.PlaybackAutoContextStore;
 import com.github.moyingshi.osc.tv.player.PlaybackRoute;
 import com.github.moyingshi.osc.tv.player.PlaybackResourceClassifier;
 import com.github.moyingshi.osc.tv.player.PlaybackSystemConditionMonitor;
@@ -51,6 +52,8 @@ import com.github.moyingshi.osc.tv.player.PreloadPausePolicy;
 import com.github.moyingshi.osc.tv.player.cache.DiskCacheCapacityPolicy;
 import com.github.moyingshi.osc.tv.player.cache.PlaybackDiskBufferStore;
 import com.github.moyingshi.osc.tv.player.engine.PlayerCacheState;
+import com.github.moyingshi.osc.tv.player.exo.LocalProxyPreloadPolicy;
+import com.github.moyingshi.osc.tv.player.exo.NextEpisodePreload;
 import com.github.moyingshi.osc.tv.player.iso.IsoSessionManager;
 import com.github.moyingshi.osc.tv.player.lut.MpvLutShader;
 import com.github.moyingshi.osc.tv.player.mpv.MpvDirectAudioPolicy;
@@ -59,6 +62,8 @@ import com.github.moyingshi.osc.tv.player.mpv.MpvNetworkRecoveryPolicy;
 import com.github.moyingshi.osc.tv.player.mpv.MpvSubtitleStylePolicy;
 import com.github.moyingshi.osc.tv.player.mpv.PlaybackRecoveryMonitor;
 import com.github.moyingshi.osc.tv.setting.PlayerSetting;
+import com.github.moyingshi.osc.tv.setting.PlaybackPerformanceCatalog;
+import com.github.moyingshi.osc.tv.setting.PlaybackPerformanceSetting;
 import com.github.moyingshi.osc.tv.setting.MpvPerformanceSetting;
 import com.github.moyingshi.osc.tv.setting.PreloadSetting;
 import com.github.moyingshi.osc.tv.setting.Setting;
@@ -405,6 +410,17 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     private boolean currentLikelyHls;
     private boolean currentLikelyDash;
     private boolean preloadCacheOverlayApplied;
+    private boolean preloadCacheBytesOwned;
+    private boolean shortTailCacheApplied;
+    private long shortTailFileGeneration = -1;
+    private long shortTailPositionGeneration = -1;
+    private long shortTailPositionMs = -1;
+    private boolean shortTailPositionAdvancing;
+    private long shortTailFrameGeneration = -1;
+    private long shortTailFrameObservedAtNanos;
+    private long shortTailPositionObservedAtNanos;
+    private volatile long shortTailSeekAtNanos;
+    private long shortTailRestartAtNanos;
     private boolean sawNoAvData;
     private boolean sawInvalidData;
     private boolean sawPngVideo;
@@ -652,6 +668,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         cancelScheduledTrackRefresh();
         cancelScheduledChapterRefresh();
         mediaGeneration.incrementAndGet();
+        shortTailFileGeneration = -1;
         mediaItem = mediaItems.isEmpty() ? null : mediaItems.get(0);
         videoDisabledByUser = false;
         videoRecoveryInterruption++;
@@ -873,7 +890,10 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                     ? committedVodEvidence : null;
             var adSeek = evidence == null ? null : evidence.beginAdSeek(
                     propertyGeneration.get(), System.nanoTime(), fromMs, cachedPositionMs);
+            shortTailSeekAtNanos = System.nanoTime();
+            withdrawShortTailCacheOverlay();
             boolean accepted = seekMpv(cachedPositionMs);
+            if (!accepted) shortTailRestartAtNanos = System.nanoTime();
             if (adSeek != null) {
                 if (adSeek.track(accepted, overlappingSeek)) pendingVodAdSeek = adSeek;
                 diagnostics.vodQueueEvidence(evidence, evidence.adSeekRequested(adSeek, accepted, overlappingSeek));
@@ -1647,6 +1667,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     protected ListenableFuture<?> handleClearVideoOutput(@Nullable Object videoOutput) {
         if (videoOutput == null || videoOutput == this.videoOutput) {
             this.videoOutput = null;
+            withdrawShortTailCacheOverlay();
             clearVideoOutput();
             resumePendingSurfaceLoad();
         }
@@ -1688,6 +1709,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         boolean seekEvidenceEvent = eventId == MPVLib.MpvEvent.MPV_EVENT_SEEK
                 || eventId == MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART;
         long receivedNanos = seekEvidenceEvent ? System.nanoTime() : 0L;
+        if (eventId == MPVLib.MpvEvent.MPV_EVENT_SEEK) shortTailSeekAtNanos = receivedNanos;
         if (eventId == MPVLib.MpvEvent.MPV_EVENT_START_FILE) propertySnapshot.diagnosticBegin(generation);
         diagnostics.event(eventId, generation);
         postToMain(() -> {
@@ -1697,6 +1719,15 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             if (seekEvidenceEvent && pendingVodAdSeek != null) {
                 if (eventId == MPVLib.MpvEvent.MPV_EVENT_SEEK) pendingVodAdSeek.noteSeekStarted(generation, receivedNanos);
                 else pendingVodAdSeek.noteRestart(generation, receivedNanos);
+            }
+            if (generation == propertyGeneration.get()) {
+                if (eventId == MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED) {
+                    shortTailFileGeneration = generation;
+                    shortTailPositionGeneration = -1;
+                    shortTailRestartAtNanos = 0;
+                }
+                if (eventId == MPVLib.MpvEvent.MPV_EVENT_SEEK) withdrawShortTailCacheOverlay();
+                if (eventId == MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART) shortTailRestartAtNanos = receivedNanos;
             }
             handleEvent(eventId);
         });
@@ -2606,6 +2637,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             if (accepted) recordEffectiveCacheOption(entry.getKey(), entry.getValue());
             applied &= accepted;
         }
+        if (shortTailCacheApplied) updatePreloadCacheOverlay();
         return applied;
     }
 
@@ -2633,6 +2665,11 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         if (!"demuxer-max-bytes".equals(name)) return;
         try {
             effectiveDemuxerMaxBytes = Math.max(0, Long.parseLong(value));
+            if (preloadCacheOverlayApplied) {
+                preloadCacheBaselineBytes = effectiveDemuxerMaxBytes;
+                preloadCacheTargetBytes = effectiveDemuxerMaxBytes;
+                preloadCacheBytesOwned = false;
+            }
         } catch (NumberFormatException ignored) {
         }
     }
@@ -2781,7 +2818,8 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
     }
 
     private void dispatchProperty(String property, @Nullable Object value) {
-        boolean evidenceClock = VOD_QUEUE_PROPERTY.equals(property) || isTimePositionProperty(property);
+        boolean evidenceClock = VOD_QUEUE_PROPERTY.equals(property) || isTimePositionProperty(property)
+                || "video-frame-submitted".equals(property);
         PropertyUpdate update = new PropertyUpdate(propertyGeneration.get(), value, evidenceClock ? System.nanoTime() : 0L);
         if (SpiderDebug.isEnabled()) {
             propertySnapshot.diagnosticUpdate(update.generation(), property, value, SystemClock.elapsedRealtime(),
@@ -2881,11 +2919,35 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         if (Boolean.TRUE.equals(update.value()) && ("eof-reached".equals(property) || "idle-active".equals(property))
                 && holdVodQueueEvent(MPVLib.MpvEvent.MPV_EVENT_END_FILE, update.generation())) return;
         if (!propertySnapshot.update(update.generation(), property, update.value())) return;
+        if ("video-frame-submitted".equals(property) && update.generation() == propertyGeneration.get()
+                && update.generation() == shortTailFileGeneration
+                && update.receivedNanos() > shortTailSeekAtNanos) {
+            shortTailFrameGeneration = update.generation();
+            shortTailFrameObservedAtNanos = Boolean.TRUE.equals(update.value()) ? update.receivedNanos() : 0;
+        }
         if ("demuxer-cache-state".equals(property)) {
             localProxyTailProof.update(update.generation(), currentPlayableUri,
                     update.value() instanceof String json ? json : null, SystemClock.elapsedRealtime());
         }
-        if (pendingVodAdSeek != null && isTimePositionProperty(property)) noteVodAdLanding(update);
+        if (isTimePositionProperty(property)) {
+            if (pendingVodAdSeek != null) noteVodAdLanding(update);
+            if (update.generation() == shortTailFileGeneration
+                    && shortTailRestartAtNanos != 0
+                    && update.receivedNanos() >= shortTailRestartAtNanos
+                    && shortTailRestartAtNanos >= shortTailSeekAtNanos) {
+                long positionMs = doubleSecondsToMs(update.value(), -1);
+                if (shortTailPositionGeneration != update.generation()
+                        || shortTailPositionObservedAtNanos < shortTailRestartAtNanos
+                        || positionMs < shortTailPositionMs) {
+                    shortTailPositionAdvancing = false;
+                } else if (shortTailPositionMs >= 0 && positionMs > shortTailPositionMs) {
+                    shortTailPositionAdvancing = true;
+                }
+                shortTailPositionGeneration = update.generation();
+                shortTailPositionObservedAtNanos = update.receivedNanos();
+                shortTailPositionMs = positionMs;
+            }
+        }
         handleProperty(property, update.value());
     }
 
@@ -2983,7 +3045,10 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                 recoverySeeking = Boolean.TRUE.equals(value);
                 if (Boolean.TRUE.equals(value) && !cachedNativeSeeking) videoRecoveryInterruption++;
                 cachedNativeSeeking = Boolean.TRUE.equals(value);
-                if (cachedNativeSeeking) localProxyTailProof.clear();
+                if (cachedNativeSeeking) {
+                    localProxyTailProof.clear();
+                    withdrawShortTailCacheOverlay();
+                }
                 else replayDeferredVideoDecoderFailure();
             }
             case "demuxer-cache-duration", "demuxer-cache-state/cache-duration" -> cachedCacheDurationMs = Math.max(0, doubleSecondsToMs(value, cachedCacheDurationMs));
@@ -3037,6 +3102,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                 stateChanged = loading != nextLoading || playbackState != nextPlaybackState;
                 loading = nextLoading;
                 playbackState = nextPlaybackState;
+                if (nextLoading) withdrawShortTailCacheOverlay();
                 if (nextPlaybackState == Player.STATE_READY) endSeekBuffering("paused-for-cache");
             }
             case "eof-reached" -> {
@@ -3407,6 +3473,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
         }
         switch (eventId) {
             case MPVLib.MpvEvent.MPV_EVENT_START_FILE -> {
+                withdrawShortTailCacheOverlay();
                 videoOutputRecovery.begin(propertyGeneration.get());
                 recoveryVideoTrack = false;
                 recoverySeeking = false;
@@ -5484,7 +5551,45 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                 !decision.runtimeManaged() ? "mpv-conf" : applied ? "applied" : "failed");
     }
 
+    private void withdrawShortTailCacheOverlay() {
+        if (shortTailCacheApplied) updatePreloadCacheOverlay(false);
+    }
+
+    private int shortTailCacheSeconds(int baselineSeconds,
+            @Nullable PlaybackResourceClassifier.Classification classification) {
+        if (!initialized || nativeContextOwner != this || released || !fileLoaded || !playbackRestarted
+                || !isPlayingInternal() || recoveryNativePaused || cachedNativeSeeking || mediaItem == null
+                || classification == null || isCurrentMediaItemLive()
+                || currentLikelyHls || currentLikelyDash || LocalProxyPreloadPolicy.proxyOrigin(currentPlayableUri) == null
+                || shortTailFrameGeneration != propertyGeneration.get()
+                || shortTailFrameObservedAtNanos <= shortTailSeekAtNanos
+                || !shortTailPositionAdvancing
+                || !MpvPreloadCachePolicy.freshTailPosition(propertyGeneration.get(), shortTailFileGeneration,
+                        shortTailPositionGeneration, shortTailSeekAtNanos, shortTailRestartAtNanos,
+                        shortTailPositionObservedAtNanos, seekPositionState.hasTarget())
+                || !(videoOutput instanceof View view) || !view.isShown()
+                || view.getWindowVisibility() != View.VISIBLE || !surfaceAttached
+                || surface == null || !surface.isValid() || attachedSurface != surface
+                || !config.automaticCacheTime() || !config.performanceOptionsPriority()
+                || !config.cache()
+                || !PlaybackPerformanceSetting.isAuto(PlayerSetting.MPV, PlaybackPerformanceCatalog.BUFFER_BYTES)) {
+            return 0;
+        }
+        var autoContext = PlaybackAutoContextStore.process().snapshot();
+        long now = SystemClock.elapsedRealtime();
+        var observedResource = PlaybackResourceClassifier.observePlayer(classification, false, cachedDurationMs);
+        return MpvPreloadCachePolicy.shortTailSeconds(baselineSeconds, observedResource.protocol(),
+                observedResource.streamKind(),
+                cachedDurationMs, shortTailPositionMs, autoContext.device().memoryPressure(), now,
+                autoContext.session().active() && autoContext.session().traceId().equals(playbackTraceId)
+                        && NextEpisodePreload.isShortVodTailBufferAllowed(this, mediaItem, autoContext.session(), now));
+    }
+
     private void updatePreloadCacheOverlay() {
+        updatePreloadCacheOverlay(true);
+    }
+
+    private void updatePreloadCacheOverlay(boolean allowShortTail) {
         int baselineSeconds = preloadCacheOverlayApplied
                 ? preloadCacheBaselineSeconds : cacheTimeState.snapshot().cacheSeconds();
         long baselineBytes = preloadCacheOverlayApplied
@@ -5519,7 +5624,13 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                                 capacityBytes,
                                 cachedPositionMs,
                                 cachedDurationMs));
-        if (!decision.apply()) {
+        int shortTailSeconds = allowShortTail ? shortTailCacheSeconds(baselineSeconds, classification) : 0;
+        applyPreloadCacheOverlay(decision, baselineSeconds, baselineBytes, shortTailSeconds);
+    }
+
+    private void applyPreloadCacheOverlay(MpvPreloadCachePolicy.Decision decision,
+            int baselineSeconds, long baselineBytes, int shortTailSeconds) {
+        if (!decision.apply() && shortTailSeconds == 0) {
             restorePreloadCacheOverlay();
             return;
         }
@@ -5529,20 +5640,27 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             preloadCacheBaselineBytes = baselineBytes;
             preloadCacheOverlayApplied = true;
         }
-        int targetSeconds = Math.max(
-                preloadCacheTargetSeconds, decision.targetSeconds());
-        long targetBytes = Math.max(
-                preloadCacheTargetBytes, decision.targetBytes());
+        // Only the existing generic overlay latches targets. The short-tail increment is lease-scoped.
+        int genericTargetSeconds = decision.apply()
+                ? Math.max(preloadCacheTargetSeconds, decision.targetSeconds()) : baselineSeconds;
+        int targetSeconds = Math.max(genericTargetSeconds, shortTailSeconds);
+        long targetBytes = decision.apply()
+                ? Math.max(preloadCacheTargetBytes, decision.targetBytes()) : baselineBytes;
+        boolean timeOnly = shortTailSeconds != 0 && !preloadCacheBytesOwned && targetBytes == baselineBytes;
         boolean secondsCurrent = cacheTimeState.snapshot().cacheSeconds() == targetSeconds;
-        boolean bytesCurrent = effectiveDemuxerMaxBytes == targetBytes;
+        boolean bytesCurrent = timeOnly || effectiveDemuxerMaxBytes == targetBytes;
         if (secondsCurrent && bytesCurrent) {
-            preloadCacheTargetSeconds = targetSeconds;
+            preloadCacheTargetSeconds = genericTargetSeconds;
+            shortTailCacheApplied = shortTailSeconds > genericTargetSeconds;
             preloadCacheTargetBytes = targetBytes;
             return;
         }
         boolean bytesAccepted = bytesCurrent
                 || setRuntimeStringChecked("demuxer-max-bytes", String.valueOf(targetBytes));
-        if (bytesAccepted) effectiveDemuxerMaxBytes = targetBytes;
+        if (bytesAccepted && !bytesCurrent) {
+            effectiveDemuxerMaxBytes = targetBytes;
+            preloadCacheBytesOwned = targetBytes != preloadCacheBaselineBytes;
+        }
         boolean secondsAccepted = secondsCurrent
                 || setRuntimeStringChecked("cache-secs", String.valueOf(targetSeconds));
         if (secondsAccepted) {
@@ -5554,10 +5672,12 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             PlaybackTrace.log("mpv-preload-cache", playbackTraceId,
                     "action=extend result=failed mode=%s protocol=%s stream=%s path=%s",
                     playWhenReady ? "playing" : "paused",
-                    protocol.label(), streamKind.label(), playerPath.label());
+                    decision.request().protocol().label(), decision.request().streamKind().label(),
+                    decision.request().playerPath().label());
             return;
         }
-        preloadCacheTargetSeconds = targetSeconds;
+        preloadCacheTargetSeconds = genericTargetSeconds;
+        shortTailCacheApplied = shortTailSeconds > genericTargetSeconds;
         preloadCacheTargetBytes = targetBytes;
         PlaybackTrace.log("mpv-preload-cache", playbackTraceId,
                 "action=extend result=applied mode=%s baselineSeconds=%d targetSeconds=%d baselineBytes=%d targetBytes=%d disk=%s protocol=%s stream=%s path=%s",
@@ -5565,12 +5685,17 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
                 preloadCacheBaselineSeconds, targetSeconds,
                 preloadCacheBaselineBytes, targetBytes,
                 preloadCacheCapacityBytes > 0,
-                protocol.label(), streamKind.label(), playerPath.label());
+                decision.request().protocol().label(), decision.request().streamKind().label(),
+                decision.request().playerPath().label());
     }
 
     private void rollbackPreloadCacheOverlay(
             boolean restoreSeconds,
             boolean restoreBytes) {
+        if (shortTailCacheApplied) {
+            restorePreloadCacheOverlay();
+            return;
+        }
         boolean secondsRestored = !restoreSeconds
                 || setRuntimeStringChecked("cache-secs",
                 String.valueOf(preloadCacheBaselineSeconds));
@@ -5578,6 +5703,7 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             cacheTimeState.recordAccepted("cache-secs",
                     String.valueOf(preloadCacheBaselineSeconds));
         }
+        restoreBytes &= preloadCacheBytesOwned;
         boolean bytesRestored = !restoreBytes
                 || setRuntimeStringChecked("demuxer-max-bytes",
                 String.valueOf(preloadCacheBaselineBytes));
@@ -5599,9 +5725,12 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
             cacheTimeState.recordAccepted("cache-secs",
                     String.valueOf(preloadCacheBaselineSeconds));
         }
-        boolean bytesRestored = setRuntimeStringChecked(
+        boolean bytesRestored = !preloadCacheBytesOwned || setRuntimeStringChecked(
                 "demuxer-max-bytes", String.valueOf(preloadCacheBaselineBytes));
-        if (bytesRestored) effectiveDemuxerMaxBytes = preloadCacheBaselineBytes;
+        if (bytesRestored && preloadCacheBytesOwned) {
+            effectiveDemuxerMaxBytes = preloadCacheBaselineBytes;
+            preloadCacheBytesOwned = false;
+        }
         if (!secondsRestored || !bytesRestored) return;
         PlaybackTrace.log("mpv-preload-cache", playbackTraceId,
                 "action=restore baselineSeconds=%d baselineBytes=%d previousTargetSeconds=%d previousTargetBytes=%d",
@@ -5612,6 +5741,8 @@ public final class MpvPlayer extends SimpleBasePlayer implements MPVLib.EventObs
 
     private void clearPreloadCacheOverlay() {
         preloadCacheOverlayApplied = false;
+        preloadCacheBytesOwned = false;
+        shortTailCacheApplied = false;
         preloadCacheBaselineSeconds = 0;
         preloadCacheBaselineBytes = 0;
         preloadCacheTargetSeconds = 0;
