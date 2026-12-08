@@ -54,9 +54,13 @@ public class M3u8 implements Process {
     public Response doResponse(IHTTPSession session, String url, Map<String, String> files) {
         String target = session.getParms().get("url");
         if (!isHttp(target)) return Nano.error(Response.Status.BAD_REQUEST, "Missing or invalid url");
+        // #48：调用方可传 ua/referer（pushPlayer 经本地代理时带浏览器 UA + 站点 Referer）；
+        // 不传时 request() 用 4gtv 默认值，直播源行为不变。NanoHTTPD 已对参数做 URL 解码。
+        String ua = session.getParms().get("ua");
+        String referer = session.getParms().get("referer");
         okhttp3.Response upstream = null;
         try {
-            Request request = request(session, target);
+            Request request = request(session, target, ua, referer);
             long start = System.currentTimeMillis();
             upstream = OkHttp.player().newCall(request).execute();
             SpiderDebug.log(TAG, "%s %s -> %s in %sms", request.method(), shortUrl(target), upstream.code(), System.currentTimeMillis() - start);
@@ -65,7 +69,7 @@ public class M3u8 implements Process {
                 upstream.close();
                 return Nano.error(Response.Status.INTERNAL_ERROR, "Empty upstream body");
             }
-            if (isPlaylist(upstream.request().url().toString(), body.contentType())) return playlist(upstream, body);
+            if (isPlaylist(upstream.request().url().toString(), body.contentType())) return playlist(upstream, body, ua, referer);
             return stream(upstream, body);
         } catch (Throwable e) {
             if (upstream != null) upstream.close();
@@ -74,19 +78,21 @@ public class M3u8 implements Process {
         }
     }
 
-    private Request request(IHTTPSession session, String target) {
+    private Request request(IHTTPSession session, String target, String ua, String referer) {
+        // #48：有 ua/referer 参数时用它们（浏览器 UA + 站点 Referer），且不发 Origin
+        //（浏览器 GET 不带 Origin）；无参数时保持 4gtv 默认值，直播源行为不变。
         Request.Builder builder = new Request.Builder()
                 .url(target)
-                .header("User-Agent", DEFAULT_UA)
-                .header("Referer", DEFAULT_REFERER)
-                .header("Origin", DEFAULT_ORIGIN);
+                .header("User-Agent", TextUtils.isEmpty(ua) ? DEFAULT_UA : ua)
+                .header("Referer", TextUtils.isEmpty(referer) ? DEFAULT_REFERER : referer);
+        if (TextUtils.isEmpty(referer)) builder.header("Origin", DEFAULT_ORIGIN);
         String range = session.getHeaders().get("range");
         if (!TextUtils.isEmpty(range)) builder.header("Range", range);
         if (session.getMethod() == NanoHTTPD.Method.HEAD) builder.head();
         return builder.build();
     }
 
-    private Response playlist(okhttp3.Response upstream, ResponseBody body) throws IOException {
+    private Response playlist(okhttp3.Response upstream, ResponseBody body, String ua, String referer) throws IOException {
         try (upstream; body) {
             if (!upstream.isSuccessful()) return error(status(upstream.code()), "Playlist HTTP " + upstream.code());
             String text = body.string();
@@ -101,7 +107,7 @@ public class M3u8 implements Process {
                     ? HlsAdblockPipeline.apply(upstream.request().url().toString(), text, rules, legacyFallback)
                     : new HlsAdblockPipeline.Outcome(text, false, false, 0, 0);
             recordAndNotify(upstream.request().url(), clean);
-            String rewritten = rewrite(upstream.request().url(), clean.manifest());
+            String rewritten = rewrite(upstream.request().url(), clean.manifest(), ua, referer);
             byte[] bytes = rewritten.getBytes(StandardCharsets.UTF_8);
             SpiderDebug.log(TAG, "playlist bytes=%s rewritten=%s removed=%s structured=%s legacy=%s url=%s",
                     text.length(), bytes.length, clean.removedSegments(), clean.structured(), clean.legacy(), shortUrl(upstream.request().url().toString()));
@@ -137,16 +143,16 @@ public class M3u8 implements Process {
         return response;
     }
 
-    private String rewrite(HttpUrl base, String text) {
+    private String rewrite(HttpUrl base, String text, String ua, String referer) {
         String[] lines = text.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
         StringBuilder output = new StringBuilder(text.length() + 512);
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i];
             String trimmed = line.trim();
             if (!trimmed.isEmpty() && !trimmed.startsWith("#")) {
-                line = proxy(resolve(base, trimmed));
+                line = proxy(resolve(base, trimmed), ua, referer);
             } else if (trimmed.startsWith("#") && trimmed.contains("URI=\"")) {
-                line = rewriteUriAttributes(base, line);
+                line = rewriteUriAttributes(base, line, ua, referer);
             }
             output.append(line);
             if (i + 1 < lines.length) output.append('\n');
@@ -154,11 +160,11 @@ public class M3u8 implements Process {
         return output.toString();
     }
 
-    private String rewriteUriAttributes(HttpUrl base, String line) {
+    private String rewriteUriAttributes(HttpUrl base, String line, String ua, String referer) {
         Matcher matcher = URI_ATTR.matcher(line);
         StringBuffer output = new StringBuffer();
         while (matcher.find()) {
-            String replacement = "URI=\"" + proxy(resolve(base, matcher.group(1))) + "\"";
+            String replacement = "URI=\"" + proxy(resolve(base, matcher.group(1)), ua, referer) + "\"";
             matcher.appendReplacement(output, Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(output);
@@ -170,8 +176,18 @@ public class M3u8 implements Process {
         return resolved == null ? value : resolved.toString();
     }
 
-    private String proxy(String target) {
-        return "http://127.0.0.1:9978/m3u8?url=" + URLEncoder.encode(target, StandardCharsets.UTF_8);
+    private String proxy(String target, String ua, String referer) {
+        // #48：分片也走本代理时把头带上（与海阔不同：它分片直连；本代理只转发字节，
+        // 头一致即可）；端口取实际 Nano 端口，不写死 9978（Server 在 9978 被占时会顺延）。
+        // 注意：本包内已有 server.process.Proxy，故用全限定名取 catvod 的端口。
+        int port = com.github.catvod.Proxy.getPort();
+        if (port <= 0) port = 9978;
+        StringBuilder sb = new StringBuilder("http://127.0.0.1:")
+                .append(port)
+                .append("/m3u8?url=").append(URLEncoder.encode(target, StandardCharsets.UTF_8));
+        if (!TextUtils.isEmpty(ua)) sb.append("&ua=").append(URLEncoder.encode(ua, StandardCharsets.UTF_8));
+        if (!TextUtils.isEmpty(referer)) sb.append("&referer=").append(URLEncoder.encode(referer, StandardCharsets.UTF_8));
+        return sb.toString();
     }
 
     private boolean isPlaylist(String url, MediaType type) {
