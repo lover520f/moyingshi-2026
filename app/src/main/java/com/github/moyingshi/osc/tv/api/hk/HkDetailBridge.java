@@ -157,8 +157,7 @@ public class HkDetailBridge {
         }
         String pageUrl = detail.getPageUrl() != null && !detail.getPageUrl().isEmpty()
                 ? detail.getPageUrl() : (itemUrl == null ? "" : itemUrl);
-        // #36：详情页 origin，供解析出的视频直链附 Referer（见 resolveEpisode）。
-        String siteOrigin = originOf(pageUrl);
+
         // #37 屏幕诊断：每张详情页只弹一次懒解析结论。
         diagToasted = false;
         diagPic = detail == null || detail.getPic() == null ? "" : detail.getPic();
@@ -222,7 +221,7 @@ public class HkDetailBridge {
             if (!plan.merge) {
                 Flag flag = Flag.create(e.getKey());
                 for (int i = 0; i < candUrls.size(); i++) {
-                    String resolved = resolveEpisode(session, candUrls.get(i), resolvedCache, siteOrigin);
+                    String resolved = resolveEpisode(session, candUrls.get(i), resolvedCache);
                     if (resolved.isEmpty()) continue;
                     Episode episode = Episode.create(candNames.get(i), resolved);
                     // 源没给集名的回退序号必须打标（与 Flag/VideoActivity 推送直建同口径）：
@@ -258,7 +257,7 @@ public class HkDetailBridge {
                 for (int j = 0; j < episodeCount; j++) {
                     int[] srcs = urlIndexOf[j];
                     int src = srcs[Math.min(line, srcs.length - 1)];
-                    String resolved = resolveEpisode(session, candUrls.get(src), resolvedCache, siteOrigin);
+                    String resolved = resolveEpisode(session, candUrls.get(src), resolvedCache);
                     if (resolved.isEmpty()) continue;
                     Episode episode = Episode.create(candNames.get(repOf[j]), resolved);
                     if (candFallback.get(repOf[j])) episode.setNumberName(true);
@@ -430,7 +429,7 @@ public class HkDetailBridge {
     }
 
     /** 最终集址同步解析（第 2 步同款口径）：解析不出或解析后不可播的集丢弃。 */
-    private static String resolveEpisode(HkSession session, String url, Map<String, String> cache, String siteOrigin) {
+    private static String resolveEpisode(HkSession session, String url, Map<String, String> cache) {
         if (url == null) return "";
         String u = url.trim();
         if (u.isEmpty()) return "";
@@ -458,18 +457,16 @@ public class HkDetailBridge {
                 SpiderDebug.log("hk", "toVod resolve failed url=%s: %s", u, e.toString());
             }
         }
-        // #36：直链后附站点 Referer（;{Referer@…} 请求头块，splitEnhancement 口径，
-        // 播放链认）；这类 MacCMS 站常拦无 Referer 的直链。已有头块或非 http(s) 不追加。
-        if (!out.isEmpty() && siteOrigin != null && !siteOrigin.isEmpty()
-                && out.regionMatches(true, 0, "http", 0, 4) && !out.contains(";{")) {
-            out = out + ";{Referer@" + siteOrigin + "}";
-        }
+        // #47：不再给直链附 Referer。#36 的假设（MacCMS 站拦无 Referer 直链）被
+        // 真机浏览器对照推翻：同一条 ffzy 直链在手机浏览器（Chrome UA、无 Referer）
+        // 能播，而应用带本站 Referer 仍 0 KB/s。#45 已改 UA，本版去掉 Referer，
+        // 让播放请求与浏览器一模一样；pushPlayer 的 UA 逻辑不变。
         // #37 屏幕诊断：首个含 @lazyRule= 的集，把懒解析结论弹到屏幕上（logcat 主人看不到）。
         // 详情组装在后台线程跑，Toast 必须发到主线程。
         if (u.contains("@lazyRule=") && !diagToasted && session != null) {
             diagToasted = true;
             String d = session.lastLazyDiag;
-            // 诊断 toast 里 out 带 ;{...} 后缀时只显干净地址（后缀已由 pushPlayer 拆成真请求头）。
+            // 诊断 toast 里 out 若带 ;{...} 后缀只显干净地址（#47 起不再追加，留作防线）。
             String outDisp = out;
             int dispCut = outDisp.indexOf(";{");
             if (dispCut >= 0) outDisp = outDisp.substring(0, dispCut);
@@ -489,17 +486,4 @@ public class HkDetailBridge {
         return s.length() <= max ? s : s.substring(0, max) + "…";
     }
 
-    /** 取页地址的 origin（scheme://host[:port]），取不到返回 ""。 */
-    private static String originOf(String pageUrl) {
-        if (pageUrl == null || pageUrl.trim().isEmpty()) return "";
-        try {
-            java.net.URL u = new java.net.URL(pageUrl.trim());
-            String host = u.getHost();
-            if (host == null || host.isEmpty()) return "";
-            int port = u.getPort();
-            return u.getProtocol() + "://" + host + (port > 0 ? ":" + port : "");
-        } catch (Throwable ignored) {
-            return "";
-        }
-    }
 }
