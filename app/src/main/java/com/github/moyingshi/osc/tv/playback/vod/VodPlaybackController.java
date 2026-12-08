@@ -2,6 +2,7 @@ package com.github.moyingshi.osc.tv.playback.vod;
 
 import com.github.moyingshi.osc.tv.bean.Episode;
 import com.github.moyingshi.osc.tv.bean.Result;
+import com.github.moyingshi.osc.tv.bean.Vod;
 import com.github.moyingshi.osc.tv.playback.PlaybackResult;
 
 import java.util.List;
@@ -38,6 +39,11 @@ public final class VodPlaybackController {
         pending = null;
         apply.accept(playback.result());
         return true;
+    }
+
+    public static void applyPlaybackDetails(Result result, Consumer<Vod> apply) {
+        if (result == null || result.getList().isEmpty() || result.getList().get(0) == null) return;
+        apply.accept(result.getList().get(0));
     }
 
     public void invalidate() {
