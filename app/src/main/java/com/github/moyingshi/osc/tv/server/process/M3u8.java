@@ -58,6 +58,8 @@ public class M3u8 implements Process {
         // 不传时 request() 用 4gtv 默认值，直播源行为不变。NanoHTTPD 已对参数做 URL 解码。
         String ua = session.getParms().get("ua");
         String referer = session.getParms().get("referer");
+        // #49：raw=1 时不清洗、分片直连 CDN（见 playlist/rewrite）。
+        boolean raw = "1".equals(session.getParms().get("raw"));
         okhttp3.Response upstream = null;
         try {
             Request request = request(session, target, ua, referer);
@@ -69,7 +71,7 @@ public class M3u8 implements Process {
                 upstream.close();
                 return Nano.error(Response.Status.INTERNAL_ERROR, "Empty upstream body");
             }
-            if (isPlaylist(upstream.request().url().toString(), body.contentType())) return playlist(upstream, body, ua, referer);
+            if (isPlaylist(upstream.request().url().toString(), body.contentType())) return playlist(upstream, body, ua, referer, raw);
             return stream(upstream, body);
         } catch (Throwable e) {
             if (upstream != null) upstream.close();
@@ -92,22 +94,28 @@ public class M3u8 implements Process {
         return builder.build();
     }
 
-    private Response playlist(okhttp3.Response upstream, ResponseBody body, String ua, String referer) throws IOException {
+    private Response playlist(okhttp3.Response upstream, ResponseBody body, String ua, String referer, boolean raw) throws IOException {
         try (upstream; body) {
             if (!upstream.isSuccessful()) return error(status(upstream.code()), "Playlist HTTP " + upstream.code());
             String text = body.string();
             if (!looksLikePlaylist(text)) return Nano.error(Response.Status.BAD_REQUEST, "Invalid playlist");
-            List<HlsManifestCleaner.Rule> rules = List.of();
-            boolean legacyFallback = false;
-            if (Setting.isAdblock()) {
-                rules = hlsRules();
-                legacyFallback = HlsRuleConfig.isLegacyFallbackEnabled();
+            // #49：raw 时不清洗（浏览器不清洗；#48 与 Exo 共用清洗器仍失败，清洗器是嫌疑之一），
+            // 直接用原始清单；分片也不重代理，见 rewrite()。
+            String manifest = text;
+            if (!raw) {
+                List<HlsManifestCleaner.Rule> rules = List.of();
+                boolean legacyFallback = false;
+                if (Setting.isAdblock()) {
+                    rules = hlsRules();
+                    legacyFallback = HlsRuleConfig.isLegacyFallbackEnabled();
+                }
+                HlsAdblockPipeline.Outcome clean = Setting.isAdblock()
+                        ? HlsAdblockPipeline.apply(upstream.request().url().toString(), text, rules, legacyFallback)
+                        : new HlsAdblockPipeline.Outcome(text, false, false, 0, 0);
+                recordAndNotify(upstream.request().url(), clean);
+                manifest = clean.manifest();
             }
-            HlsAdblockPipeline.Outcome clean = Setting.isAdblock()
-                    ? HlsAdblockPipeline.apply(upstream.request().url().toString(), text, rules, legacyFallback)
-                    : new HlsAdblockPipeline.Outcome(text, false, false, 0, 0);
-            recordAndNotify(upstream.request().url(), clean);
-            String rewritten = rewrite(upstream.request().url(), clean.manifest(), ua, referer);
+            String rewritten = rewrite(upstream.request().url(), manifest, ua, referer, raw);
             byte[] bytes = rewritten.getBytes(StandardCharsets.UTF_8);
             SpiderDebug.log(TAG, "playlist bytes=%s rewritten=%s removed=%s structured=%s legacy=%s url=%s",
                     text.length(), bytes.length, clean.removedSegments(), clean.structured(), clean.legacy(), shortUrl(upstream.request().url().toString()));
@@ -143,16 +151,17 @@ public class M3u8 implements Process {
         return response;
     }
 
-    private String rewrite(HttpUrl base, String text, String ua, String referer) {
+    private String rewrite(HttpUrl base, String text, String ua, String referer, boolean raw) {
         String[] lines = text.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
         StringBuilder output = new StringBuilder(text.length() + 512);
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i];
             String trimmed = line.trim();
             if (!trimmed.isEmpty() && !trimmed.startsWith("#")) {
-                line = proxy(resolve(base, trimmed), ua, referer);
+                // #49：raw 时分片直连 CDN（只转绝对地址，不包一层本代理）；否则沿用重代理。
+                line = raw ? resolve(base, trimmed) : proxy(resolve(base, trimmed), ua, referer);
             } else if (trimmed.startsWith("#") && trimmed.contains("URI=\"")) {
-                line = rewriteUriAttributes(base, line, ua, referer);
+                line = rewriteUriAttributes(base, line, ua, referer, raw);
             }
             output.append(line);
             if (i + 1 < lines.length) output.append('\n');
@@ -160,11 +169,12 @@ public class M3u8 implements Process {
         return output.toString();
     }
 
-    private String rewriteUriAttributes(HttpUrl base, String line, String ua, String referer) {
+    private String rewriteUriAttributes(HttpUrl base, String line, String ua, String referer, boolean raw) {
         Matcher matcher = URI_ATTR.matcher(line);
         StringBuffer output = new StringBuffer();
         while (matcher.find()) {
-            String replacement = "URI=\"" + proxy(resolve(base, matcher.group(1)), ua, referer) + "\"";
+            String target = resolve(base, matcher.group(1));
+            String replacement = "URI=\"" + (raw ? target : proxy(target, ua, referer)) + "\"";
             matcher.appendReplacement(output, Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(output);
