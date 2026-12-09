@@ -470,7 +470,9 @@ public class SiteApi {
         String ua = headerValue(headers, "User-Agent");
         String referer = headerValue(headers, "Referer");
         if (ua != null) sb.append("&ua=").append(URLEncoder.encode(ua, StandardCharsets.UTF_8));
-        if (referer != null) sb.append("&referer=").append(URLEncoder.encode(referer, StandardCharsets.UTF_8));
+        // #50：referer 永远带上（为空表示“不发 Referer”，见 M3u8.java）；
+        // 不带参数时 M3u8 会回落到 4gtv 默认值，#49 就是这么漏的。
+        sb.append("&referer=").append(referer == null ? "" : URLEncoder.encode(referer, StandardCharsets.UTF_8));
         return sb.toString();
     }
 
