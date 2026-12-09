@@ -81,13 +81,17 @@ public class M3u8 implements Process {
     }
 
     private Request request(IHTTPSession session, String target, String ua, String referer) {
-        // #48：有 ua/referer 参数时用它们（浏览器 UA + 站点 Referer），且不发 Origin
-        //（浏览器 GET 不带 Origin）；无参数时保持 4gtv 默认值，直播源行为不变。
-        Request.Builder builder = new Request.Builder()
-                .url(target)
-                .header("User-Agent", TextUtils.isEmpty(ua) ? DEFAULT_UA : ua)
-                .header("Referer", TextUtils.isEmpty(referer) ? DEFAULT_REFERER : referer);
-        if (TextUtils.isEmpty(referer)) builder.header("Origin", DEFAULT_ORIGIN);
+        // #48/#50：referer 三态——null（无参数，直播源）用 4gtv 默认值；空串（调用方
+        // 显式“不发 Referer”，如 #50 的海阔代理）不发 Referer 也不发 Origin（浏览器
+        // GET 的样子）；非空用给定值。ua：null/空用默认值，非空用给定值。
+        // #49 的教训：空串与 null 在此必须区分，否则“不发”会悄悄变成发 4gtv。
+        Request.Builder builder = new Request.Builder().url(target);
+        builder.header("User-Agent", TextUtils.isEmpty(ua) ? DEFAULT_UA : ua);
+        if (referer == null) {
+            builder.header("Referer", DEFAULT_REFERER).header("Origin", DEFAULT_ORIGIN);
+        } else if (!referer.isEmpty()) {
+            builder.header("Referer", referer);
+        }
         String range = session.getHeaders().get("range");
         if (!TextUtils.isEmpty(range)) builder.header("Range", range);
         if (session.getMethod() == NanoHTTPD.Method.HEAD) builder.head();
