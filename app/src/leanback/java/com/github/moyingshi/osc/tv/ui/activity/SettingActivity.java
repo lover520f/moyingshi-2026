@@ -128,6 +128,7 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
         mBinding.cache.setOnLongClickListener(this::onCacheManage);
         mBinding.backup.setOnClickListener(this::onBackup);
         mBinding.enhance.setOnClickListener(this::onEnhance);
+        mBinding.detail.setOnClickListener(this::onDetail);
         mBinding.tmdb.setOnClickListener(this::onTmdb);
         mBinding.ai.setOnClickListener(this::onAi);
         mBinding.ad.setOnClickListener(this::onAd);
@@ -246,6 +247,10 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
         SettingEnhanceActivity.start(this);
     }
 
+    private void onDetail(View view) {
+        SettingDetailActivity.start(this);
+    }
+
     private void onTmdb(View view) {
         SettingTmdbActivity.start(this);
     }
@@ -322,10 +327,11 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
      */
     private void onCacheClear(View view) {
         if (!CachePolicyStore.isManagementEnabled()) {
-            FileUtil.clearCache(new Callback() {
+            FileUtil.clearCache(false, new Callback() {
                 @Override
                 public void success() {
                     setCacheText();
+                    Notify.show("已安全清理缓存（观看记录、登录态与插件已保留）");
                 }
             });
             return;

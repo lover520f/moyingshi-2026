@@ -26,9 +26,11 @@ import androidx.recyclerview.widget.RecyclerView;
 import androidx.viewbinding.ViewBinding;
 
 import com.github.moyingshi.osc.tv.App;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.github.moyingshi.osc.tv.Product;
 import com.github.moyingshi.osc.tv.R;
 import com.github.moyingshi.osc.tv.api.config.LiveConfig;
+import com.github.moyingshi.osc.tv.api.SiteApi;
 import com.github.moyingshi.osc.tv.api.config.VodConfig;
 import com.github.moyingshi.osc.tv.api.config.WallConfig;
 import com.github.moyingshi.osc.tv.bean.Cache;
@@ -1340,6 +1342,10 @@ public class HomeActivity extends BaseActivity implements ExitConfirmDialog.List
 
     @Override
     public void onItemClick(History item) {
+        if (!SiteApi.PUSH.equals(item.getSiteKey()) && VodConfig.get().getSite(item.getSiteKey()).isEmpty()) {
+            CollectActivity.start(this, item.getVodName());
+            return;
+        }
         HistoryResumeCoordinator.open(this, item);
     }
 
@@ -1353,9 +1359,21 @@ public class HomeActivity extends BaseActivity implements ExitConfirmDialog.List
 
     @Override
     public boolean onLongClick() {
-        if (mPresenter.isDelete()) clearHistory();
-        else setHistoryDelete(true);
+        if (mPresenter.isDelete()) confirmClearHistory();
+        else {
+            setHistoryDelete(true);
+            Notify.show("单按删除单条，再次长按可清空全部，按返回退出");
+        }
         return true;
+    }
+
+    private void confirmClearHistory() {
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("清空观看记录")
+                .setMessage("确定要清空全部最近观看记录吗？")
+                .setNegativeButton(android.R.string.cancel, (d, w) -> setHistoryDelete(false))
+                .setPositiveButton(android.R.string.ok, (d, w) -> clearHistory())
+                .show();
     }
 
     @Override
