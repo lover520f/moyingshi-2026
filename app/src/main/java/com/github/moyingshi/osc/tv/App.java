@@ -522,11 +522,12 @@ public class App extends Application implements Application.ActivityLifecycleCal
 
     @Override
     public void onActivityStarted(@NonNull Activity activity) {
-        foregroundActivities++;
+        if (foregroundActivities++ == 0) com.github.moyingshi.osc.tv.webdav.WebDavSyncManager.get().onForeground();
     }
 
     @Override
     public void onActivityStopped(@NonNull Activity activity) {
         foregroundActivities = Math.max(0, foregroundActivities - 1);
+        if (foregroundActivities == 0) com.github.moyingshi.osc.tv.webdav.WebDavSyncManager.get().onBackground();
     }
 }
