@@ -39,6 +39,7 @@ import com.github.moyingshi.osc.tv.event.RefreshEvent;
 import com.github.moyingshi.osc.tv.following.FollowingReminderScheduler;
 import com.github.moyingshi.osc.tv.following.FollowingSettings;
 import com.github.moyingshi.osc.tv.gitcloud.GitCloudAccountStore;
+import com.github.moyingshi.osc.tv.glass.GlassSurface;
 import com.github.moyingshi.osc.tv.impl.Callback;
 import com.github.moyingshi.osc.tv.impl.ConfigListener;
 import com.github.moyingshi.osc.tv.impl.LiveListener;
@@ -107,6 +108,7 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
     public static final String ROW_AI = "ai";
     public static final String ROW_AD = "ad";
     public static final String ROW_ACCOUNT = "account";
+    public static final String ROW_DETAIL = "detail";
     public static final String ROW_PERSONAL = "personal";
     public static final String ROW_LOCAL_SOURCE = "local_source";
     public static final String ROW_LAB = "lab";
@@ -243,10 +245,13 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         addRow(general, inflater, R.drawable.ic_setting_ad, R.drawable.shape_setting_circle_red,
                 R.string.setting_ad, R.string.setting_ad_sub, ROW_AD, () -> getRoot().change(9));
 
-        // 账号与服务：TMDB / 个性设置
+        // 账号与服务：详情页 / TMDB / 个性设置
         ViewGroup account = addGroup(container, inflater, R.string.setting_group_account, false);
+        addRow(account, inflater, R.drawable.ic_setting_list, R.drawable.shape_setting_circle_violet,
+                R.string.setting_detail_page, R.string.setting_detail_sub, ROW_DETAIL, () -> getRoot().change(11));
+        addDivider(account);
         addRow(account, inflater, R.drawable.ic_setting_account, R.drawable.shape_setting_circle_blue,
-                R.string.setting_tmdb, R.string.setting_tmdb_sub, ROW_ACCOUNT, () -> getRoot().change(7));
+                R.string.setting_metadata, R.string.setting_metadata_sub, ROW_ACCOUNT, () -> getRoot().change(7));
         addDivider(account);
         addRow(account, inflater, R.drawable.ic_setting_personal, R.drawable.shape_setting_circle_green,
                 R.string.setting_personal, R.string.setting_personal_sub, ROW_PERSONAL, () -> getRoot().change(5));
@@ -338,6 +343,14 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         card.setCardElevation(0);
         card.setCardBackgroundColor(getResources().getColor(R.color.setting_card_bg, requireContext().getTheme()));
         card.setUseCompatPadding(false);
+        // Liquid glass: the card itself refracts the wallpaper; its rows stay
+        // transparent on top of it. The card fill becomes the glass overlay.
+        if (GlassSurface.isEnabled()) {
+            card.setCardBackgroundColor(android.graphics.Color.TRANSPARENT);
+            GlassSurface.attach(card, 24f,
+                    getResources().getColor(R.color.setting_card_bg, requireContext().getTheme()),
+                    null, false);
+        }
         LinearLayout rows = new LinearLayout(requireContext());
         rows.setOrientation(LinearLayout.VERTICAL);
         rows.setLayoutParams(new LinearLayout.LayoutParams(
@@ -368,6 +381,13 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         } else {
             binding.subtitle.setVisibility(View.GONE);
         }
+        // Liquid glass: the card fill is translucent over the wallpaper, so
+        // the light-grey subtitle (#96969C) falls below readable contrast;
+        // use the darker value colour while glass is on (glass off keeps
+        // the original subtitle colour, as in the reference screenshot).
+        if (GlassSurface.isEnabled()) {
+            binding.subtitle.setTextColor(getResources().getColor(R.color.setting_card_value, requireContext().getTheme()));
+        }
         binding.value.setVisibility(View.GONE);
         if (rowId != null) mValueViews.put(rowId, binding.value);
         binding.getRoot().setOnClickListener(v -> onClick.run());
@@ -381,9 +401,22 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         binding.icon.setImageResource(iconRes);
         binding.title.setText(titleRes);
         if (rowId != null) mValueViews.put(rowId, binding.value);
+        // Same contrast fix as addRow: the address line uses the subtitle
+        // colour, which is unreadable on the translucent glass card.
+        if (GlassSurface.isEnabled()) {
+            binding.value.setTextColor(getResources().getColor(R.color.setting_card_value, requireContext().getTheme()));
+        }
         binding.getRoot().setOnClickListener(v -> onRowClick.run());
         binding.homeBtn.setOnClickListener(v -> onHome.run());
         binding.historyBtn.setOnClickListener(v -> onHistory.run());
+        // Liquid glass: the two square buttons refract the wallpaper (their
+        // solid shape_item fill becomes the glass overlay).
+        if (GlassSurface.isEnabled()) {
+            int itemFill = androidx.core.content.ContextCompat.getColorStateList(
+                    requireContext(), R.color.selector_item).getDefaultColor();
+            GlassSurface.wrap(binding.homeBtn, 4f, itemFill);
+            GlassSurface.wrap(binding.historyBtn, 4f, itemFill);
+        }
         return binding.getRoot();
     }
 
@@ -475,6 +508,7 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
             case ROW_AI -> getRoot().change(8);
             case ROW_AD -> getRoot().change(9);
             case ROW_ACCOUNT -> getRoot().change(7);
+            case ROW_DETAIL -> getRoot().change(11);
             case ROW_LOCAL_SOURCE -> onLocalSource();
             case ROW_LAB -> onLab();
             case ROW_GITCLOUD -> onGitCloud();

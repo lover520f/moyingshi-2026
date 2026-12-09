@@ -52,7 +52,8 @@ public final class SettingSearchIndex {
         entries.add(main(R.string.setting_subtitle, R.string.setting_subtitle_sub, SettingFragment.ROW_SUBTITLE));
         entries.add(main(R.string.setting_ai, R.string.setting_ai_sub, SettingFragment.ROW_AI));
         entries.add(main(R.string.setting_ad, R.string.setting_ad_sub, SettingFragment.ROW_AD));
-        entries.add(main(R.string.setting_tmdb, R.string.setting_tmdb_sub, SettingFragment.ROW_ACCOUNT));
+        entries.add(main(R.string.setting_metadata, R.string.setting_metadata_sub, SettingFragment.ROW_ACCOUNT));
+        entries.add(main(R.string.setting_detail_page, R.string.setting_detail_sub, SettingFragment.ROW_DETAIL));
         entries.add(main(R.string.setting_personal, R.string.setting_personal_sub, SettingFragment.ROW_PERSONAL));
         entries.add(main(R.string.setting_local_source, R.string.setting_local_source_sub, SettingFragment.ROW_LOCAL_SOURCE));
         entries.add(main(R.string.setting_lab, R.string.setting_lab_sub, SettingFragment.ROW_LAB));
@@ -172,12 +173,14 @@ public final class SettingSearchIndex {
         entries.add(sub(R.string.setting_ai_subtitle_translate, R.string.setting_subtitle, 6));
         entries.add(sub(R.string.subtitle_ai_translate_target_language, R.string.setting_subtitle, 6));
         // TMDB page (7).
-        entries.add(sub(R.string.setting_tmdb_source, R.string.setting_tmdb, 7));
-        entries.add(sub(R.string.setting_detail_open_mode, R.string.setting_tmdb, 7));
-        entries.add(sub(R.string.setting_detail_theme_mode, R.string.setting_tmdb, 7));
-        entries.add(sub(R.string.setting_tmdb_match_mode, R.string.setting_tmdb, 7));
-        entries.add(sub(R.string.setting_tmdb_episode_file_size, R.string.setting_tmdb, 7));
-        entries.add(sub(R.string.setting_history_aggregation, R.string.setting_tmdb, 7));
+        entries.add(sub(R.string.setting_tmdb_source, R.string.setting_metadata, 7));
+        entries.add(sub(R.string.setting_tmdb_match_mode, R.string.setting_metadata, 7));
+        entries.add(sub(R.string.setting_history_aggregation, R.string.setting_metadata, 7));
+        // Detail page (11).
+        entries.add(sub(R.string.setting_detail_open_mode, R.string.setting_detail_page, 11));
+        entries.add(sub(R.string.setting_detail_theme_mode, R.string.setting_detail_page, 11));
+        entries.add(sub(R.string.setting_detail_backdrop_slide, R.string.setting_detail_page, 11));
+        entries.add(sub(R.string.setting_detail_episode_file_size, R.string.setting_detail_page, 11));
         // AI page (8).
         entries.add(sub(R.string.setting_ai_recommendation, R.string.setting_ai, 8));
         entries.add(sub(R.string.setting_personal_recommendation, R.string.setting_ai, 8));
