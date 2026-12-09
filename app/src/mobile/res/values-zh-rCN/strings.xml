@@ -54,6 +54,8 @@
     <string name="drama_load_failed">加载失败，点击重试</string>
     <string name="drama_need_parse">该剧需要解析播放，请点详情观看</string>
     <string name="drama_episode_meta">第%1$d集 | 共%2$d集</string>
+    <string name="drama_episode_mode">已切换到选集模式，上下滑动换集</string>
+    <string name="drama_episode_mode_single">只有一集</string>
 
     <!-- Menu -->
     <string name="menu_sync">同步</string>
