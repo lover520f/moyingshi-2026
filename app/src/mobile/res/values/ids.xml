@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  View tag keys for the liquid-glass surfaces. View.setTag(int, Object)
+  requires an application-specific resource id (0x7f...) as the key;
+  View.generateViewId() returns a small runtime int and throws
+  IllegalArgumentException at runtime (v119 startup crash).
+-->
+<resources>
+    <item name="glass_surface_tag" type="id" />
+    <item name="glass_dialog_retry_tag" type="id" />
+</resources>

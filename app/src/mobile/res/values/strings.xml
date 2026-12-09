@@ -54,6 +54,8 @@
     <string name="drama_load_failed">Failed to load, tap to retry</string>
     <string name="drama_need_parse">This drama needs parsing — open Details to watch</string>
     <string name="drama_episode_meta">Episode %1$d | %2$d episodes in total</string>
+    <string name="drama_episode_mode">Episode mode: swipe up or down to switch episodes</string>
+    <string name="drama_episode_mode_single">Only one episode</string>
 
     <!-- Menu -->
     <string name="menu_sync">Sync</string>
