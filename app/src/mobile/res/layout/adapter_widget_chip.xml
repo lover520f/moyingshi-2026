@@ -1,18 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 组件浏览页的筛选片（B5）：模块片 / 参数片共用。样式与首页分类片统一（shape_type_chip：选中态主色实心 + 白字；未选中态半透明黑药丸 + 白字），选中态由代码 setSelected 控制。 -->
-<com.google.android.material.textview.MaterialTextView xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- 组件浏览页的筛选片（B5）：模块片 / 参数片共用。样式与首页分类片统一（shape_type_chip：选中态主色实心 + 白字；未选中态半透明黑药丸 + 白字），选中态由代码 setSelected 控制。
+     液态玻璃开时由 ChipAdapter 启用玻璃层（真折射 + 主色/半透明黑 overlay），同时清掉文字的
+     shape_type_chip 背景、改 foreground 涟漪；开关关时玻璃层保持 gone，文字背景原样。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
-    android:id="@+id/text"
     android:layout_width="wrap_content"
     android:layout_height="wrap_content"
     android:layout_marginStart="8dp"
-    android:layout_marginEnd="8dp"
-    android:background="@drawable/shape_type_chip"
-    android:gravity="center"
-    android:paddingStart="12dp"
-    android:paddingTop="6dp"
-    android:paddingEnd="12dp"
-    android:paddingBottom="6dp"
-    android:textColor="@color/white"
-    android:textSize="14sp"
-    tools:text="每日放送" />
+    android:layout_marginEnd="8dp">
+
+    <com.github.moyingshi.osc.tv.glass.GlassSurfaceView
+        android:id="@+id/glassSurface"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <com.google.android.material.textview.MaterialTextView
+        android:id="@+id/text"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="@drawable/shape_type_chip"
+        android:gravity="center"
+        android:paddingStart="12dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="6dp"
+        android:textColor="@color/white"
+        android:textSize="14sp"
+        tools:text="每日放送" />
+
+</FrameLayout>
