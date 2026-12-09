@@ -111,10 +111,15 @@ class GlassBackdropCapture(
     }
 
     fun start() {
+        GlassSurface.registerNavCapture(this)
+        // Guarantees the scroll signal exists even if no View capture is
+        // live on this root (idempotent per root).
+        GlassSurface.ensureScrollWatcher(source)
         source.viewTreeObserver.addOnPreDrawListener(listener)
     }
 
     fun stop() {
+        GlassSurface.unregisterNavCapture(this)
         if (source.viewTreeObserver.isAlive) {
             source.viewTreeObserver.removeOnPreDrawListener(listener)
         }
@@ -122,7 +127,16 @@ class GlassBackdropCapture(
         canvas = null
     }
 
+    /** Re-runs the capture once (scroll-idle refresh); a no-op while paused. */
+    fun refresh() {
+        capture()
+    }
+
     private fun capture() {
+        // Same pause as the View-side captures (v121): while any list is
+        // scrolling, the strip is not re-rendered every frame; the idle
+        // refresh re-captures once so the bar never keeps a stale backdrop.
+        if (GlassSurface.isScrollPaused()) return
         if (anchor.visibility != View.VISIBLE) return
         val width = source.width
         val sourceHeight = source.height
