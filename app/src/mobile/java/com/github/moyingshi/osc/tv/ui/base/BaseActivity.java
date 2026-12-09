@@ -14,11 +14,17 @@ import android.view.ViewGroup;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.SystemBarStyle;
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.fragment.app.DialogFragment;
+import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
+import androidx.fragment.app.FragmentManager;
 import androidx.viewbinding.ViewBinding;
 
 import com.github.moyingshi.osc.tv.event.RefreshEvent;
+import com.github.moyingshi.osc.tv.glass.GlassBinder;
+import com.github.moyingshi.osc.tv.glass.GlassDialogs;
 import com.github.moyingshi.osc.tv.setting.Setting;
 import com.github.moyingshi.osc.tv.theme.ThemeController;
 import com.github.moyingshi.osc.tv.ui.audio.AudioMiniPlayer;
@@ -65,8 +71,27 @@ public abstract class BaseActivity extends AppCompatActivity {
         EventBus.getDefault().register(this);
         initView(savedInstanceState);
         ThemeController.bindTheme(content);
+        GlassBinder.bind(content);
+        registerDialogGlass();
         setBackCallback();
         initEvent();
+    }
+
+    /**
+     * Dialog windows get snapshot glass when their DialogFragment starts
+     * (see GlassDialogs); plain AlertDialogs are not covered and keep the
+     * window background blur plus their translucent panel.
+     */
+    private void registerDialogGlass() {
+        getSupportFragmentManager().registerFragmentLifecycleCallbacks(
+                new FragmentManager.FragmentLifecycleCallbacks() {
+                    @Override
+                    public void onFragmentStarted(@NonNull FragmentManager fm, @NonNull Fragment f) {
+                        if (f instanceof DialogFragment dialogFragment && dialogFragment.getDialog() != null) {
+                            GlassDialogs.attach(dialogFragment.getDialog());
+                        }
+                    }
+                }, false);
     }
 
     @Override
