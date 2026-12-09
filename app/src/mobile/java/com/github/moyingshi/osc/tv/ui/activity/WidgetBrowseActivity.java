@@ -14,6 +14,7 @@ import android.widget.EditText;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.widget.Toolbar;
+import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -23,6 +24,7 @@ import com.github.moyingshi.osc.tv.Product;
 import com.github.moyingshi.osc.tv.R;
 import com.github.moyingshi.osc.tv.databinding.ActivityWidgetBrowseBinding;
 import com.github.moyingshi.osc.tv.databinding.AdapterWidgetChipBinding;
+import com.github.moyingshi.osc.tv.glass.GlassSurface;
 import com.github.moyingshi.osc.tv.theme.WebHtvAlertDialogBuilder;
 import com.github.moyingshi.osc.tv.ui.adapter.WidgetGridAdapter;
 import com.github.moyingshi.osc.tv.ui.base.BaseActivity;
@@ -389,7 +391,19 @@ public class WidgetBrowseActivity extends BaseActivity {
         @NonNull
         @Override
         public Holder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-            return new Holder(AdapterWidgetChipBinding.inflate(LayoutInflater.from(parent.getContext()), parent, false));
+            AdapterWidgetChipBinding binding = AdapterWidgetChipBinding.inflate(LayoutInflater.from(parent.getContext()), parent, false);
+            if (GlassSurface.isEnabled()) {
+                // Liquid glass: same treatment as the home category chips.
+                binding.glassSurface.setVisibility(View.VISIBLE);
+                binding.glassSurface.setCornerRadiusDp(28f);
+                int unselected = ContextCompat.getColorStateList(parent.getContext(), R.color.selector_item).getDefaultColor();
+                int selectedColor = GlassSurface.resolveColorAttr(parent.getContext(), androidx.appcompat.R.attr.colorPrimary);
+                binding.glassSurface.setOverlay(unselected, selectedColor);
+                binding.text.setBackground(null);
+                binding.getRoot().setForeground(GlassSurface.rippleForeground(parent.getContext(), 28f));
+                binding.glassSurface.bindLive(binding.getRoot());
+            }
+            return new Holder(binding);
         }
 
         @Override
@@ -397,6 +411,7 @@ public class WidgetBrowseActivity extends BaseActivity {
             T item = items.get(position);
             holder.binding.text.setText(label.getLabel(item));
             holder.binding.text.setSelected(selected.isSelected(item));
+            if (GlassSurface.isEnabled()) holder.binding.glassSurface.setSelected(selected.isSelected(item));
             holder.binding.getRoot().setOnClickListener(v -> onClick.onClick(item));
         }
 

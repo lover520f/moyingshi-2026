@@ -406,6 +406,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private void setupWindowInsets() {
         ViewCompat.setOnApplyWindowInsetsListener(mBinding.getRoot(), (view, insets) -> {
             updateStatusBarInset(insets);
+            updateLiveStatusBarInset(insets);
             updateLiveListBottomInset(insets);
             return insets;
         });
@@ -2132,6 +2133,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     @Override
     public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, @NonNull Configuration newConfig) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        updateLiveStatusBarInset(ViewCompat.getRootWindowInsets(mBinding.getRoot()));
         if (isInPictureInPictureMode) {
             mKeepPlaybackAfterPipExit = false;
             cancelPendingLivePiP(false);
@@ -2257,6 +2259,7 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
         }
         embeddedUiMode = embedded;
         applyStatusBarInset();
+        updateLiveStatusBarInset(ViewCompat.getRootWindowInsets(mBinding.getRoot()));
         updateControlInsets();
         updateVideoHeight(videoSize);
         applyLiveResizeMode(LiveSetting.getScale());
@@ -2382,6 +2385,15 @@ public class LiveActivity extends PlaybackActivity implements CustomKeyDown.List
     private void updateControlInsets() {
         if (isEmbeddedLiveUi()) noPadding(mBinding.control.getRoot());
         else setPadding(mBinding.control.getRoot());
+    }
+
+    private void updateLiveStatusBarInset(@Nullable WindowInsetsCompat insets) {
+        if (mBinding.statusBar == null) return;
+        int top = isEmbeddedLiveUi() && insets != null ? insets.getInsets(WindowInsetsCompat.Type.statusBars()).top : 0;
+        ViewGroup.LayoutParams params = mBinding.statusBar.getLayoutParams();
+        if (params.height == top) return;
+        params.height = top;
+        mBinding.statusBar.setLayoutParams(params);
     }
 
     private void updateLiveListBottomInset(@Nullable WindowInsetsCompat insets) {

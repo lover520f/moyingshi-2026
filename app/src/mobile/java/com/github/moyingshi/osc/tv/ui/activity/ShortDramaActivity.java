@@ -6,9 +6,13 @@ import android.os.Bundle;
 import android.text.Html;
 import android.text.TextUtils;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
@@ -30,6 +34,7 @@ import com.github.moyingshi.osc.tv.App;
 import com.github.moyingshi.osc.tv.R;
 import com.github.moyingshi.osc.tv.api.SiteApi;
 import com.github.moyingshi.osc.tv.api.config.VodConfig;
+import com.github.moyingshi.osc.tv.bean.Class;
 import com.github.moyingshi.osc.tv.bean.Episode;
 import com.github.moyingshi.osc.tv.bean.Flag;
 import com.github.moyingshi.osc.tv.bean.History;
@@ -44,9 +49,13 @@ import com.github.moyingshi.osc.tv.databinding.ItemDramaPageBinding;
 import com.github.moyingshi.osc.tv.db.AppDatabase;
 import com.github.moyingshi.osc.tv.drama.DramaSites;
 import com.github.moyingshi.osc.tv.ui.adapter.EpisodeAdapter;
+import com.github.moyingshi.osc.tv.ui.adapter.TypeAdapter;
 import com.github.moyingshi.osc.tv.ui.base.BaseActivity;
+import com.github.moyingshi.osc.tv.ui.custom.VerticalPageSwitchGestures;
 import com.github.moyingshi.osc.tv.ui.dialog.EpisodeGridDialog;
 import com.github.moyingshi.osc.tv.utils.ImgUtil;
+import com.github.moyingshi.osc.tv.utils.Notify;
+import com.github.moyingshi.osc.tv.utils.ResUtil;
 import com.github.moyingshi.osc.tv.utils.Task;
 
 import java.text.SimpleDateFormat;
@@ -67,10 +76,13 @@ import java.util.Map;
  * detail/episode work, is handed to the existing VideoActivity, whose
  * short-drama mode already covers speed memory and auto-advance.
  */
-public class ShortDramaActivity extends BaseActivity implements EpisodeAdapter.OnClickListener {
+public class ShortDramaActivity extends BaseActivity implements EpisodeAdapter.OnClickListener, TypeAdapter.OnClickListener {
 
     private static final int COLOR_ACCENT = 0xFFFF7A29;
     private static final int COLOR_TAB = 0xFFFFFFFF;
+    private static final int COLOR_META = 0xE6FFFFFF;
+    /** 没有相邻集时的拖动阻尼，与 VerticalPageSwitcher 的 BLOCKED_DAMPING 一致。 */
+    private static final float BLOCKED_DAMPING = 0.35f;
 
     private enum Mode {FEED, THEATER, HISTORY}
 
@@ -84,6 +96,11 @@ public class ShortDramaActivity extends BaseActivity implements EpisodeAdapter.O
     private PageAdapter pageAdapter;
     private GridAdapter gridAdapter;
     private HistoryAdapter historyAdapter;
+    private TypeAdapter channelAdapter;
+    private final List<Class> channelTypes = new ArrayList<>();
+    private final List<Vod> theaterList = new ArrayList<>();
+    private int selectedChannel = -1;
+    private int channelToken;
     private PageHolder activeHolder;
     private int currentPage = -1;
     private int playToken;
@@ -92,6 +109,15 @@ public class ShortDramaActivity extends BaseActivity implements EpisodeAdapter.O
     private int episodePosition = -1;
     private List<Episode> episodeList;
     private int playingEpisodeIndex;
+    private boolean episodeSwipeMode;
+    private List<Episode> currentEpisodes;
+    private float swipeDownX;
+    private float swipeDownY;
+    private long swipeDownTime;
+    private boolean swipeDragging;
+    private float swipeDragY;
+    private int swipeDirection;
+    private VelocityTracker swipeTracker;
 
     public static void start(Activity activity) {
         activity.startActivity(new Intent(activity, ShortDramaActivity.class));
@@ -121,6 +147,9 @@ public class ShortDramaActivity extends BaseActivity implements EpisodeAdapter.O
         gridAdapter = new GridAdapter();
         mBinding.grid.setLayoutManager(new GridLayoutManager(this, 3));
         mBinding.grid.setAdapter(gridAdapter);
+        channelAdapter = new TypeAdapter(this);
+        mBinding.channelBar.setLayoutManager(new LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false));
+        mBinding.channelBar.setAdapter(channelAdapter);
         historyAdapter = new HistoryAdapter();
         mBinding.historyList.setLayoutManager(new LinearLayoutManager(this));
         mBinding.historyList.setAdapter(historyAdapter);
@@ -191,13 +220,21 @@ public class ShortDramaActivity extends BaseActivity implements EpisodeAdapter.O
         stopPlayer();
         showState(null, false);
         mBinding.progress.setVisibility(View.VISIBLE);
+        channelToken++;
+        channelTypes.clear();
+        theaterList.clear();
+        selectedChannel = -1;
+        channelAdapter.clear();
+        mBinding.channelBar.setVisibility(View.GONE);
         feed.clear();
         pageAdapter.notifyDataSetChanged();
         gridAdapter.notifyDataSetChanged();
         Task.executor().submit(() -> {
             List<Vod> list = new ArrayList<>();
+            List<Class> types = new ArrayList<>();
             try {
                 Result result = SiteApi.homeContent(site);
+                if (result != null) types.addAll(result.getTypes());
                 if (result != null) {
                     try {
                         result = SiteApi.fetchPic(site, result);
@@ -212,12 +249,18 @@ public class ShortDramaActivity extends BaseActivity implements EpisodeAdapter.O
             } catch (Exception ignored) {
             }
             List<Vod> loaded = list;
+            List<Class> loadedTypes = types;
             App.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 mBinding.progress.setVisibility(View.GONE);
                 feed.addAll(loaded);
                 pageAdapter.notifyDataSetChanged();
+                channelTypes.clear();
+                channelTypes.addAll(loadedTypes);
+                theaterList.clear();
+                theaterList.addAll(loaded);
                 gridAdapter.notifyDataSetChanged();
+                refreshChannels();
                 if (feed.isEmpty()) {
                     showState(getString(R.string.drama_no_content), false);
                 } else {
@@ -227,6 +270,76 @@ public class ShortDramaActivity extends BaseActivity implements EpisodeAdapter.O
                 }
             });
         });
+    }
+
+    // --- theater channels ----------------------------------------------
+    //
+    // 剧场顶部的频道条复用 VodFragment 的站源分类 Tab（TypeAdapter +
+    // AdapterTypeBinding，选中态/玻璃与首页分类完全一致）。频道就是本站
+    // homeContent 返回的 types；默认选中第一个频道，内容就是推荐 feed；
+    // 点其他频道用 categoryContent 拉该频道首屏进剧场网格（网格没有分
+    // 页，先做首屏）。推荐 feed 不动：剧场用独立的 theaterList，点网格
+    // 里的剧时如果它不在 feed 里，才把 theaterList 换成 feed 再进播放页。
+
+    private void refreshChannels() {
+        channelAdapter.clear();
+        if (channelTypes.isEmpty()) {
+            selectedChannel = -1;
+            mBinding.channelBar.setVisibility(View.GONE);
+            return;
+        }
+        Result channels = new Result();
+        channels.setTypes(new ArrayList<>(channelTypes));
+        channels.setList(new ArrayList<>());
+        channelAdapter.addAll(channels);
+        selectedChannel = 0;
+        mBinding.channelBar.setVisibility(View.VISIBLE);
+    }
+
+    @Override
+    public void onItemClick(int position, Class item) {
+        if (current == null || position == selectedChannel || position < 0 || position >= channelTypes.size()) return;
+        loadChannel(position, item);
+    }
+
+    private void loadChannel(int position, Class item) {
+        int previous = selectedChannel;
+        int token = ++channelToken;
+        channelAdapter.setSelected(position);
+        selectedChannel = position;
+        mBinding.progress.setVisibility(View.VISIBLE);
+        Site site = current;
+        String typeId = item.getTypeId();
+        Task.executor().submit(() -> {
+            List<Vod> list = new ArrayList<>();
+            try {
+                Result category = SiteApi.categoryContent(site.getKey(), typeId, "1", false, new HashMap<>());
+                if (category != null) list = category.getList();
+            } catch (Exception ignored) {
+            }
+            List<Vod> loaded = list;
+            App.post(() -> {
+                if (token != channelToken || isFinishing() || isDestroyed()) return;
+                mBinding.progress.setVisibility(View.GONE);
+                if (loaded.isEmpty()) {
+                    selectedChannel = previous;
+                    channelAdapter.setSelected(previous);
+                    Notify.show(R.string.drama_no_content);
+                    return;
+                }
+                theaterList.clear();
+                theaterList.addAll(loaded);
+                gridAdapter.notifyDataSetChanged();
+                mBinding.grid.post(() -> mBinding.grid.scrollToPosition(0));
+            });
+        });
+    }
+
+    private int indexOfFeed(Vod vod) {
+        for (int i = 0; i < feed.size(); i++) {
+            if (TextUtils.equals(feed.get(i).getId(), vod.getId())) return i;
+        }
+        return -1;
     }
 
     private void showSourceDialog() {
@@ -257,6 +370,8 @@ public class ShortDramaActivity extends BaseActivity implements EpisodeAdapter.O
         if (position < 0 || position >= feed.size()) return;
         currentPage = position;
         playingEpisodeIndex = 0;
+        exitEpisodeMode();
+        currentEpisodes = null;
         mBinding.pager.post(() -> attachAndResolve(position, 0));
     }
 
@@ -341,6 +456,8 @@ public class ShortDramaActivity extends BaseActivity implements EpisodeAdapter.O
 
     private void bindDetail(PageHolder holder, Vod detail, Flag flag, boolean kept) {
         holder.binding.meta.setText(getString(R.string.drama_episode_meta, 1, flag.getEpisodes().size()));
+        currentEpisodes = flag.getEpisodes();
+        holder.binding.meta.setTextColor(episodeSwipeMode ? COLOR_ACCENT : COLOR_META);
         holder.expanded = false;
         holder.binding.content.setMaxLines(2);
         String content = detail.getContent();
@@ -582,16 +699,130 @@ public class ShortDramaActivity extends BaseActivity implements EpisodeAdapter.O
         });
     }
 
+    // --- 两级上下滑：默认换片，点一下视频区进入换集模式 -----------------
+    //
+    // 手势挂在每页的 player/poster 上（参考 VideoActivity 把
+    // VerticalPageSwitcher 挂在 mBinding.video 上的做法）。player 用
+    // use_controller=false，surface 本来没有任何点按行为，所以点按不
+    // 会和暂停/控制条冲突；右侧三个 rail、content、name 是可点击子 view，
+    // 自己消费触摸，不会走到这里。
+    // 判定复用 VerticalPageSwitchGestures（与 VideoActivity 同一套阈
+    // 值），边界阻尼取 VerticalPageSwitcher 的 BLOCKED_DAMPING。
+
+    private boolean onPageTouch(PageHolder holder, MotionEvent event) {
+        if (mode != Mode.FEED || holder != activeHolder || holder.getBindingAdapterPosition() != currentPage) return false;
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                swipeDownX = event.getRawX();
+                swipeDownY = event.getRawY();
+                swipeDownTime = event.getEventTime();
+                swipeDragging = false;
+                swipeDragY = 0f;
+                swipeDirection = 0;
+                if (swipeTracker != null) {
+                    swipeTracker.recycle();
+                    swipeTracker = null;
+                }
+                if (episodeSwipeMode) holder.binding.getRoot().requestDisallowInterceptTouchEvent(true);
+                return true;
+            case MotionEvent.ACTION_MOVE: {
+                if (!episodeSwipeMode) return false;
+                float dx = event.getRawX() - swipeDownX;
+                float dy = event.getRawY() - swipeDownY;
+                if (!swipeDragging) {
+                    int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+                    if (!VerticalPageSwitchGestures.startsDrag(dx, dy, slop)) return false;
+                    swipeDragging = true;
+                    swipeDirection = dy < 0 ? 1 : -1;
+                    swipeTracker = VelocityTracker.obtain();
+                }
+                swipeTracker.addMovement(event);
+                swipeDragY = event.getRawY() - swipeDownY;
+                if (!canSwitchEpisode(swipeDirection)) swipeDragY *= BLOCKED_DAMPING;
+                holder.binding.getRoot().setTranslationY(swipeDragY);
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL: {
+                boolean wasDragging = swipeDragging;
+                float dragY = swipeDragY;
+                int direction = swipeDirection;
+                float velocity = 0f;
+                if (swipeTracker != null) {
+                    swipeTracker.addMovement(event);
+                    swipeTracker.computeCurrentVelocity(1000);
+                    velocity = swipeTracker.getYVelocity();
+                    swipeTracker.recycle();
+                    swipeTracker = null;
+                }
+                swipeDragging = false;
+                swipeDragY = 0f;
+                if (!episodeSwipeMode) {
+                    // 换片模式：点按才进换集模式；滑动由 ViewPager2 接管
+                    // （它在 MOVE 时抢走事件流，这里只收到 CANCEL）。
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP
+                            && event.getEventTime() - swipeDownTime < 500
+                            && Math.abs(event.getRawX() - swipeDownX) < ViewConfiguration.get(this).getScaledTouchSlop()
+                            && Math.abs(event.getRawY() - swipeDownY) < ViewConfiguration.get(this).getScaledTouchSlop()) {
+                        enterEpisodeMode();
+                    }
+                    return true;
+                }
+                if (!wasDragging) {
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP) exitEpisodeMode();
+                    return true;
+                }
+                boolean commit = event.getActionMasked() != MotionEvent.ACTION_CANCEL
+                        && canSwitchEpisode(direction)
+                        && VerticalPageSwitchGestures.commits(dragY, velocity, holder.binding.getRoot().getHeight(), ResUtil.dp2px(80));
+                holder.binding.getRoot().animate().translationY(0f).setDuration(190)
+                        .setInterpolator(new DecelerateInterpolator()).start();
+                if (commit) playEpisode(currentPage, playingEpisodeIndex + direction);
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+
+    private boolean canSwitchEpisode(int direction) {
+        if (currentEpisodes == null) return false;
+        int next = playingEpisodeIndex + direction;
+        return next >= 0 && next < currentEpisodes.size();
+    }
+
+    private void enterEpisodeMode() {
+        if (mode != Mode.FEED || episodeSwipeMode || activeHolder == null) return;
+        if (currentEpisodes == null) return;
+        if (currentEpisodes.size() <= 1) {
+            Notify.show(R.string.drama_episode_mode_single);
+            return;
+        }
+        episodeSwipeMode = true;
+        Notify.show(R.string.drama_episode_mode);
+        activeHolder.binding.meta.setTextColor(COLOR_ACCENT);
+    }
+
+    private void exitEpisodeMode() {
+        if (!episodeSwipeMode) return;
+        episodeSwipeMode = false;
+        if (activeHolder != null) {
+            activeHolder.binding.getRoot().setTranslationY(0f);
+            activeHolder.binding.meta.setTextColor(COLOR_META);
+        }
+    }
+
     // --- modes ----------------------------------------------------------
 
     private void setMode(Mode target) {
         mode = target;
         mBinding.pager.setVisibility(target == Mode.FEED ? View.VISIBLE : View.GONE);
-        mBinding.grid.setVisibility(target == Mode.THEATER ? View.VISIBLE : View.GONE);
+        mBinding.theaterBox.setVisibility(target == Mode.THEATER ? View.VISIBLE : View.GONE);
         mBinding.historyList.setVisibility(target == Mode.HISTORY ? View.VISIBLE : View.GONE);
         mBinding.tabRecommend.setTextColor(target == Mode.FEED ? COLOR_ACCENT : COLOR_TAB);
         mBinding.tabTheater.setTextColor(target == Mode.THEATER ? COLOR_ACCENT : COLOR_TAB);
         mBinding.tabHistory.setTextColor(target == Mode.HISTORY ? COLOR_ACCENT : COLOR_TAB);
+        if (target != Mode.FEED) exitEpisodeMode();
         if (target != Mode.FEED && player != null) player.pause();
         if (target == Mode.FEED && player != null && player.getMediaItemCount() > 0 && currentPage >= 0) player.play();
         if (target == Mode.HISTORY) reloadHistory();
@@ -669,6 +900,8 @@ public class ShortDramaActivity extends BaseActivity implements EpisodeAdapter.O
             });
             binding.content.setOnClickListener(view -> toggleContent(holder));
             binding.name.setOnClickListener(view -> openDetail(holder.getBindingAdapterPosition()));
+            binding.player.setOnTouchListener((view, event) -> onPageTouch(holder, event));
+            binding.poster.setOnTouchListener((view, event) -> onPageTouch(holder, event));
             return holder;
         }
 
@@ -685,6 +918,8 @@ public class ShortDramaActivity extends BaseActivity implements EpisodeAdapter.O
             holder.binding.content.setMaxLines(2);
             holder.binding.content.setText("");
             holder.binding.railKeep.setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.ic_control_keep_off, 0, 0);
+            holder.binding.getRoot().setTranslationY(0f);
+            holder.binding.meta.setTextColor(COLOR_META);
             ImgUtil.load(vod.getName(), vod.getPic(), holder.binding.poster);
         }
 
@@ -712,17 +947,24 @@ public class ShortDramaActivity extends BaseActivity implements EpisodeAdapter.O
             GridHolder holder = new GridHolder(binding);
             binding.getRoot().setOnClickListener(view -> {
                 int position = holder.getBindingAdapterPosition();
-                if (position >= 0) {
-                    setMode(Mode.FEED);
-                    mBinding.pager.setCurrentItem(position, false);
+                if (position < 0 || position >= theaterList.size()) return;
+                Vod vod = theaterList.get(position);
+                int feedPosition = indexOfFeed(vod);
+                if (feedPosition < 0) {
+                    feed.clear();
+                    feed.addAll(theaterList);
+                    pageAdapter.notifyDataSetChanged();
+                    feedPosition = position;
                 }
+                setMode(Mode.FEED);
+                mBinding.pager.setCurrentItem(feedPosition, false);
             });
             return holder;
         }
 
         @Override
         public void onBindViewHolder(@NonNull GridHolder holder, int position) {
-            Vod vod = feed.get(position);
+            Vod vod = theaterList.get(position);
             holder.binding.name.setText(vod.getName());
             holder.binding.remarks.setText(vod.getRemarks());
             ImgUtil.load(vod.getName(), vod.getPic(), holder.binding.poster);
@@ -730,7 +972,7 @@ public class ShortDramaActivity extends BaseActivity implements EpisodeAdapter.O
 
         @Override
         public int getItemCount() {
-            return feed.size();
+            return theaterList.size();
         }
     }
 

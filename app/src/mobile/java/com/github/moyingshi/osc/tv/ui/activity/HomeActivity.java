@@ -54,6 +54,7 @@ import com.github.moyingshi.osc.tv.ui.dialog.LocalSourceDialog;
 import com.github.moyingshi.osc.tv.ui.fragment.SettingEnhanceFragment;
 import com.github.moyingshi.osc.tv.ui.fragment.SettingAdFragment;
 import com.github.moyingshi.osc.tv.ui.fragment.SettingAiFragment;
+import com.github.moyingshi.osc.tv.ui.fragment.SettingDetailFragment;
 import com.github.moyingshi.osc.tv.ui.fragment.SettingTmdbFragment;
 import com.github.moyingshi.osc.tv.ui.fragment.SettingDanmakuFragment;
 import com.github.moyingshi.osc.tv.ui.fragment.SettingFragment;
@@ -209,6 +210,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
             case 8 -> SettingAiFragment.newInstance();
             case 9 -> SettingAdFragment.newInstance();
             case 10 -> SettingSearchFragment.newInstance();
+            case 11 -> SettingDetailFragment.newInstance();
             default -> null;
         });
         if (savedInstanceState == null) change(0);
@@ -631,7 +633,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     }
 
     private boolean isSettingSubPageVisible() {
-        return mManager.isVisible(2) || mManager.isVisible(3) || mManager.isVisible(4) || mManager.isVisible(5) || mManager.isVisible(6) || mManager.isVisible(7) || mManager.isVisible(8) || mManager.isVisible(9) || mManager.isVisible(10);
+        return mManager.isVisible(2) || mManager.isVisible(3) || mManager.isVisible(4) || mManager.isVisible(5) || mManager.isVisible(6) || mManager.isVisible(7) || mManager.isVisible(8) || mManager.isVisible(9) || mManager.isVisible(10) || mManager.isVisible(11);
     }
 
     private void refreshWebHomeChromeLayout() {
