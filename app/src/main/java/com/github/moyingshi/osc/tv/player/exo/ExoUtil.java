@@ -355,15 +355,25 @@ public class ExoUtil {
     }
 
     public static MediaItem getMediaItem(PlaySpec spec, int decode, String mediaId) {
+        MediaItem item = getMediaItem(spec, decode, spec.getSubs(), false);
+        return item.buildUpon().setMediaId(mediaId == null || mediaId.isEmpty() ? spec.getKey() : mediaId).build();
+    }
+
+    public static MediaItem getExoMediaItem(PlaySpec spec, int decode) {
+        List<Sub> local = spec.getExoLocalSubtitles();
+        return local.isEmpty() ? getMediaItem(spec, decode) : getMediaItem(spec, decode, local, true);
+    }
+
+    private static MediaItem getMediaItem(PlaySpec spec, int decode, List<Sub> subs, boolean exoLocal) {
         MediaItem.Builder builder = new MediaItem.Builder().setUri(spec.getUri());
-        builder.setSubtitleConfigurations(buildSubtitleConfigs(spec.getSubs()));
+        builder.setSubtitleConfigurations(buildSubtitleConfigs(subs, exoLocal));
         builder.setDrmConfiguration(buildDrmConfig(spec.getDrm()));
         builder.setRequestMetadata(buildRequestMetadata(spec));
         builder.setMediaMetadata(spec.getMetadata());
         builder.setAdblock(Setting.isAdblock() && HlsRuleConfig.isLegacyFallbackEnabled());
         builder.setMimeType(spec.getFormat());
         builder.setImageDurationMs(15000);
-        builder.setMediaId(mediaId == null || mediaId.isEmpty() ? spec.getKey() : mediaId);
+        builder.setMediaId(spec.getKey());
         builder.setDecode(decode);
         return builder.build();
     }
@@ -1184,22 +1194,22 @@ public class ExoUtil {
         return new MediaItem.RequestMetadata.Builder().setMediaUri(spec.getUri()).setExtras(extras).build();
     }
 
-    private static List<MediaItem.SubtitleConfiguration> buildSubtitleConfigs(List<Sub> subs) {
+    private static List<MediaItem.SubtitleConfiguration> buildSubtitleConfigs(List<Sub> subs, boolean exoLocal) {
         List<MediaItem.SubtitleConfiguration> configs = new ArrayList<>();
         if (subs == null) return configs;
         for (Sub sub : subs) {
             if (sub == null || sub.getUrl().isEmpty()) continue;
-            configs.add(buildSubConfig(sub, configs.size()));
+            configs.add(buildSubConfig(sub, configs.size(), exoLocal));
         }
         return configs;
     }
 
-    private static MediaItem.SubtitleConfiguration buildSubConfig(Sub sub, int index) {
-        String url = sub.getUrl();
+    private static MediaItem.SubtitleConfiguration buildSubConfig(Sub sub, int index, boolean exoLocal) {
+        Uri uri = Uri.parse(exoLocal ? sub.getUrl() : UrlUtil.convert(sub.getUrl()));
         String mimeType = sub.getFormat();
-        if (mimeType.isEmpty()) mimeType = inferExternalSubtitleMimeType(url);
-        MediaItem.SubtitleConfiguration.Builder builder = new MediaItem.SubtitleConfiguration.Builder(Uri.parse(UrlUtil.convert(url)))
-                .setLabel(sub.getName()).setMimeType(mimeType).setSelectionFlags(sub.getFlag()).setLanguage(sub.getLang());
+        if (mimeType.isEmpty()) mimeType = inferExternalSubtitleMimeType(uri.toString());
+        MediaItem.SubtitleConfiguration.Builder builder = new MediaItem.SubtitleConfiguration.Builder(uri)
+                .setLabel(sub.getName()).setMimeType(mimeType).setSelectionFlags(exoLocal ? 0 : sub.getFlag()).setLanguage(sub.getLang());
         if (MimeTypes.TEXT_SSA.equals(mimeType))
             builder.setId(AssInput.EXTERNAL_ID_PREFIX + index);
         return builder.build();
