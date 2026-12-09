@@ -45,6 +45,9 @@ final class ExoHlsAdblockDataSource implements DataSource {
     public long open(DataSpec dataSpec) throws IOException {
         long upstreamLength = upstream.open(dataSpec);
         if (!isManifestRequest(dataSpec.uri.toString(), upstream.getResponseHeaders())) return upstreamLength;
+        // #50：本机代理（M3u8.java）的清单不再重复清洗——代理已洗过（或 raw 明确不洗），
+        // Exo 侧再洗一次会把 raw 清单也改掉。直播源的清单同样经本代理洗过，不受影响。
+        if (isLocalhost(dataSpec.uri)) return upstreamLength;
         try {
             byte[] original = readAll();
             if (!looksLikePlaylist(original)) {
@@ -106,6 +109,13 @@ final class ExoHlsAdblockDataSource implements DataSource {
         manifest = null;
         position = 0;
         upstream.close();
+    }
+
+    // #50：本机代理地址（127.0.0.1/localhost）——清单已由 M3u8.java 处理过。
+    private static boolean isLocalhost(Uri uri) {
+        if (uri == null) return false;
+        String host = uri.getHost();
+        return "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host);
     }
 
     static boolean isManifestUrl(String url) {
