@@ -1,15 +1,18 @@
 package com.github.moyingshi.osc.tv.ui.adapter;
 
 import android.view.LayoutInflater;
+import android.view.View;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.github.moyingshi.osc.tv.R;
 import com.github.moyingshi.osc.tv.bean.Class;
 import com.github.moyingshi.osc.tv.bean.Result;
 import com.github.moyingshi.osc.tv.databinding.AdapterTypeBinding;
+import com.github.moyingshi.osc.tv.glass.GlassSurface;
 import com.github.moyingshi.osc.tv.utils.ResUtil;
 
 import java.util.ArrayList;
@@ -73,7 +76,24 @@ public class TypeAdapter extends RecyclerView.Adapter<TypeAdapter.ViewHolder> {
     @NonNull
     @Override
     public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-        return new ViewHolder(AdapterTypeBinding.inflate(LayoutInflater.from(parent.getContext()), parent, false));
+        AdapterTypeBinding binding = AdapterTypeBinding.inflate(LayoutInflater.from(parent.getContext()), parent, false);
+        if (GlassSurface.isEnabled()) {
+            // Liquid glass: the chip refracts the content behind it. The
+            // selected state keeps the primary fill (as the glass overlay),
+            // the unselected state keeps the translucent black pill fill.
+            // The chip background drawable also carried the padding, so the
+            // text padding is set explicitly once the background is cleared.
+            binding.glassSurface.setVisibility(View.VISIBLE);
+            binding.glassSurface.setCornerRadiusDp(28f);
+            int unselected = ContextCompat.getColorStateList(parent.getContext(), R.color.selector_item).getDefaultColor();
+            int selected = GlassSurface.resolveColorAttr(parent.getContext(), androidx.appcompat.R.attr.colorPrimary);
+            binding.glassSurface.setOverlay(unselected, selected);
+            binding.text.setBackground(null);
+            binding.text.setPadding(ResUtil.dp2px(12), ResUtil.dp2px(6), ResUtil.dp2px(12), ResUtil.dp2px(6));
+            binding.getRoot().setForeground(GlassSurface.rippleForeground(parent.getContext(), 28f));
+            binding.glassSurface.bindLive(binding.getRoot());
+        }
+        return new ViewHolder(binding);
     }
 
     @Override
@@ -81,6 +101,7 @@ public class TypeAdapter extends RecyclerView.Adapter<TypeAdapter.ViewHolder> {
         Class item = mItems.get(position);
         holder.binding.text.setText(item.getTypeName());
         holder.binding.text.setSelected(item.isSelected());
+        if (GlassSurface.isEnabled()) holder.binding.glassSurface.setSelected(item.isSelected());
         holder.binding.text.setOnClickListener(v -> listener.onItemClick(position, item));
     }
 
